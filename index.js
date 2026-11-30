@@ -362,6 +362,27 @@ export function allIdle(agents) {
       && (Array.isArray(agent.inbox?.nextStep) ? agent.inbox.nextStep.length : 0) === 0))
 }
 
+/**
+ * 用户主动触发（`/finish`、HTTP）的判定：只认两件事——
+ *   1. 收尾链是否正在运行（在跑就提示等待，不重复启动）；
+ *   2. 工作区有没有未提交改动（有就允许触发）。
+ * 不看「本轮有没有工具调用」「有没有 completed 回合」「别的会话是否在跑」：
+ * 用户主动点，就按他的意图办，他自己负责时机。
+ * @param {{chainStage?: string, repo?: boolean, dirty?: boolean, changed?: number}} state
+ */
+export function manualVerdict(state) {
+  if (state.chainStage !== undefined) {
+    return { ok: false, running: true, text: `${state.chainStage} 正在运行，等它结束即可（不用再点）。` }
+  }
+  if (state.repo === false) {
+    return { ok: false, text: '当前目录不是 Git 仓库，没有可收尾的改动。' }
+  }
+  if (state.dirty !== true) {
+    return { ok: false, text: '工作区没有未提交改动，不需要收尾。' }
+  }
+  return { ok: true, text: `工作区有 ${state.changed ?? 0} 项未提交改动，已启动收尾：组件化整理 → 批判提交。` }
+}
+
 /** 从子代理结果里取纯文本（写日志用）。 */
 export function resultText(result) {
   try {
@@ -599,19 +620,36 @@ export function apply(ctx, config = {}) {
     return allIdle(projectAgents(session))
   }
 
-  /** 本项目内是否已有正在跑的收尾链——同一工作区只允许一条，避免多会话各跑一遍。 */
-  function projectHasRunningChain(session) {
+  /**
+   * 本项目内正在跑的收尾链（没有则 undefined）。
+   * 同一工作区只允许一条；超过 maxChainAgeMs 仍未完成的按失效处理，
+   * 避免进程重启后一条死链永远挡住手动触发。
+   */
+  function projectRunningChain(session) {
     const workspaceId = workspaceOf(session)?.id
     const cwd = sessionCwd(session)
+    const now = Date.now()
     for (const chain of chains.values()) {
       if (chain.status !== 'running') continue
-      if (workspaceId !== undefined && chain.workspaceId !== undefined) {
-        if (chain.workspaceId === workspaceId) return true
-      } else if (chain.cwd === cwd) {
-        return true
+      const sameProject = workspaceId !== undefined && chain.workspaceId !== undefined
+        ? chain.workspaceId === workspaceId
+        : chain.cwd === cwd
+      if (!sameProject) continue
+      if (now - chain.startedAt > cfg.maxChainAgeMs) {
+        chain.status = 'failed'
+        chain.updatedAt = now
+        persist()
+        log(`收尾链 ${chain.rootId} 超过 ${Math.round(cfg.maxChainAgeMs / 3600000)} 小时未完成，按失效处理，允许重新触发`)
+        continue
       }
+      return chain
     }
-    return false
+    return undefined
+  }
+
+  /** 本项目内是否已有正在跑的收尾链。 */
+  function projectHasRunningChain(session) {
+    return projectRunningChain(session) !== undefined
   }
 
   /** 本项目内本轮是否有会话真正调过工具（纯问答项目不触发收尾）。 */
@@ -804,6 +842,34 @@ export function apply(ctx, config = {}) {
     clearProjectTimer(session)
     await startChain(session, cwd, git)
     return { ok: true, text: `已启动收尾：组件化整理 → 批判提交（${changed} 项改动）。` }
+  }
+
+  /**
+   * 用户主动触发：只判「收尾链是否在跑」和「工作区有没有未提交改动」。
+   * 与自动触发（tryStartChain）分开，不再用自动那套门禁去拦用户。
+   */
+  async function manualStart(session) {
+    const running = projectRunningChain(session)
+    if (running !== undefined) {
+      const stage = cfg.stages[running.stageIndex]
+      const verdict = manualVerdict({ chainStage: stage?.titlePrefix ?? '收尾链' })
+      log(`手动触发被拦：${verdict.text}`)
+      return verdict
+    }
+    const cwd = sessionCwd(session)
+    const git = await gitInfo(cwd)
+    const changed = typeof git.status === 'string'
+      ? git.status.split('\n').filter((line) => line.trim() !== '').length
+      : 0
+    const verdict = manualVerdict({ repo: git.repo, dirty: git.dirty === true, changed })
+    if (!verdict.ok) {
+      log(`手动触发未启动：${verdict.text}`)
+      return verdict
+    }
+    clearProjectTimer(session)
+    await startChain(session, cwd, git)
+    log(`手动触发：${verdict.text}`)
+    return verdict
   }
 
   async function evaluate(stale) {
@@ -1368,7 +1434,7 @@ export function apply(ctx, config = {}) {
           }
           const session = invocation?.agent?.session
           if (session === undefined) return { kind: 'error', text: '拿不到当前会话，无法收尾。' }
-          const result = await tryStartChain(session)
+          const result = await manualStart(session)
           log(`/${FINISH_COMMAND} 手动触发：${result.ok ? '已启动' : '未启动'} —— ${result.text}`)
           return { kind: result.ok ? 'success' : 'error', text: result.text }
         }
@@ -1394,7 +1460,7 @@ export function apply(ctx, config = {}) {
           const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
           const session = sessionId === '' ? undefined : sessionsService()?.get(sessionId)
           if (session === undefined) return jsonResponse({ ok: false, error: 'unknown session' }, 404)
-          const result = await tryStartChain(session)
+          const result = await manualStart(session)
           log(`HTTP 手动触发 session=${sessionId}：${result.ok ? '已启动' : '未启动'} —— ${result.text}`)
           return jsonResponse({ ok: result.ok, text: result.text })
         }

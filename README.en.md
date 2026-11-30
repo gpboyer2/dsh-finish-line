@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-16-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-17-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finished, it automatically runs two commands in series:
@@ -102,7 +102,8 @@ When you do not want to wait 20 minutes, type this in **any session of this proj
 It appears in the `/` menu as "立即启动本项目收尾：组件化整理 + 批判提交（不等静默期）".
 
 - **Every session can use it**, but **the whole project shares one wrap-up marker**: if this project already has a chain running, another trigger is refused ("本项目已有收尾链在跑") instead of running once per session.
-- The same gates still apply: every other session in the project must be idle, this round must have a `completed` turn, and the repo must have uncommitted changes. Anything missing is reported back (for example "工作区干净，没有未提交改动").
+- **Only two checks**: ① whether this project already has a wrap-up chain running — if so, it says "正在运行，等它结束即可（不用再点）"; ② whether the working tree has uncommitted changes — if so, it starts immediately. It no longer checks "did this round make a tool call", "is there a `completed` turn", or "are other sessions running": a manual trigger is your call.
+- You will only see two outcomes: **allowed** ("工作区有 N 项未提交改动，已启动收尾") or **already running** ("收尾② 组件化整理 正在运行，等它结束即可"). A clean tree or a non-Git directory also says so explicitly, so a click never silently does nothing.
 - It starts the same chain: componentization cleanup → critical commit, with a workspace-wide `git diff` covering every session's changes.
 - HTTP is available too: `POST /api/finish-line.trigger` with `{"sessionId":"session-..."}` returns `{"ok":true|false,"text":"..."}` — for a future header button or external scripts.
 
@@ -187,7 +188,7 @@ cordis.patch.yml        bundle patch: inserts the plugin line and supplies defau
 locale/zh.json          Chinese name and one-line description for the plugin market
 locale/en.json          English name and description
 icon.svg                Plugin icon
-test/logic.test.mjs     Pure-logic tests (16)
+test/logic.test.mjs     Pure-logic tests (17)
 ```
 
 Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`) and Node built-in modules; no build step; state and logs both live under `~/.dsh`.
@@ -195,7 +196,7 @@ Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionCont
 ## Tests
 
 ```sh
-npm test        # node --test, 16 tests
+npm test        # node --test, 17 tests
 ```
 
 Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output.

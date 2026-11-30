@@ -12,6 +12,7 @@ import {
   formatDecisionMessage,
   needsDecision,
   allIdle,
+  manualVerdict,
   parseAnswerJson,
   resolveConfig,
   stageTitle,
@@ -177,4 +178,23 @@ test('allIdle 必须包含触发会话自己：它自己还在跑就不许收尾
   // 2026-11-28 事故：会话自己还在 turn 里干活，旧的「排除自己」把它当空闲放行
   assert.equal(allIdle([selfRunning, idle]), false)
   assert.equal(allIdle([selfQueued, idle]), false)
+})
+
+test('manualVerdict 只认两件事：链在跑 / 工作区有改动', () => {
+  // 1) 收尾链正在运行 → 提示等待（带阶段名）
+  const running = manualVerdict({ chainStage: '收尾② 组件化整理' })
+  assert.equal(running.ok, false)
+  assert.equal(running.running, true)
+  assert.match(running.text, /收尾② 组件化整理 正在运行/)
+  assert.match(running.text, /等它结束即可/)
+
+  // 2) 工作区有未提交改动 → 允许触发
+  const allowed = manualVerdict({ repo: true, dirty: true, changed: 3 })
+  assert.equal(allowed.ok, true)
+  assert.match(allowed.text, /3 项未提交改动/)
+
+  // 边界：不是 git 仓库 / 没有改动 → 不触发
+  assert.equal(manualVerdict({ repo: false }).ok, false)
+  assert.equal(manualVerdict({ repo: true, dirty: false }).ok, false)
+  assert.match(manualVerdict({ repo: true, dirty: false }).text, /没有未提交改动/)
 })

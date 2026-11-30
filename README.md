@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-16-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-17-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -102,7 +102,8 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 `/` 菜单里能看到「立即启动本项目收尾：组件化整理 + 批判提交（不等静默期）」。
 
 - **每个会话都能用**，但**整个项目共享同一个收尾标记**：本项目已经有一条收尾链在跑，再点会被拒绝（「本项目已有收尾链在跑」），不会几个会话各跑一遍。
-- 仍然要过门禁：本项目其它会话必须都空闲、本轮有 `completed` 的回合、git 有未提交改动。任何一条不满足都会直接告诉你原因（比如「工作区干净，没有未提交改动」）。
+- **只认两件事**：① 本项目的收尾链是否正在运行——在跑就提示「正在运行，等它结束即可（不用再点）」；② 工作区有没有未提交改动——有就立刻启动。不再看「本轮有没有工具调用」「有没有 `completed` 回合」「别的会话是否在跑」：你主动触发，就按你的意图办。
+- 你只会看到两种结果：**允许触发**（「工作区有 N 项未提交改动，已启动收尾」）或 **正在运行**（「收尾② 组件化整理 正在运行，等它结束即可」）。工作区干净或不是 Git 仓库时也会明确说一句，不会点了没反应。
 - 触发的就是同一条链：组件化整理 → 批判提交，`git diff` 是工作区级的，把这个项目所有会话的改动一起收拾。
 - 也可以走 HTTP：`POST /api/finish-line.trigger`，body `{"sessionId":"session-..."}`，返回 `{"ok":true|false,"text":"..."}`。给将来的会话按钮或外部脚本用。
 
@@ -187,7 +188,7 @@ cordis.patch.yml          bundle patch：插入插件行并给默认配置
 locale/zh.json            插件市场里的中文名与一句话描述
 locale/en.json            英文名与描述
 icon.svg                  插件图标
-test/logic.test.mjs       纯逻辑测试（16 条）
+test/logic.test.mjs       纯逻辑测试（17 条）
 ```
 
 只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
@@ -195,7 +196,7 @@ test/logic.test.mjs       纯逻辑测试（16 条）
 ## 测试
 
 ```sh
-npm test        # node --test，16 条
+npm test        # node --test，17 条
 ```
 
 覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错。
