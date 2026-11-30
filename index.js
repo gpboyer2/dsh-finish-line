@@ -383,6 +383,22 @@ export function manualVerdict(state) {
   return { ok: true, text: `工作区有 ${state.changed ?? 0} 项未提交改动，已启动收尾：组件化整理 → 批判提交。` }
 }
 
+/**
+ * 链是否真的活着：名下任一会话的 agent 在 running，或它刚更新过（过渡宽限）。
+ *
+ * 2026-11-30 那条 software-factory 链：子代理第一回合就 blocked，
+ * activation.result 不再返回，链状态却一直停在 running，两小时后还冒充
+ * 「组件化整理 正在运行」。这里以「有没有 agent 真在跑」为准。
+ * @param {Array} agents 链名下会话的 live agent（可能含 undefined）
+ * @param {number} updatedAt 链最后更新时间
+ * @param {number} now 当前时间
+ * @param {number} graceMs 步骤切换/刚 spawn 的宽限
+ */
+export function chainAliveByAgents(agents, updatedAt, now = Date.now(), graceMs = 0) {
+  if (agents.some((agent) => agent !== undefined && agent.status === 'running')) return true
+  return now - updatedAt < graceMs
+}
+
 /** 从子代理结果里取纯文本（写日志用）。 */
 export function resultText(result) {
   try {
@@ -621,9 +637,28 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * 链是否真的还活着：它名下的子代理/阶段会话里必须有一个 agent 正处于
+   * running；否则只给它一个很短的过渡宽限（步骤间切换、刚 spawn）。
+   *
+   * 病根：子代理第一回合就被 blocked 时，`activation.result` 可能永远不返回，
+   * 链状态一直停在 running——2026-11-30 那条 software-factory 链就这样悬了
+   * 两小时，还害得手动触发误报「正在运行」。
+   */
+  const CHAIN_GRACE_MS = 2 * 60 * 1000
+
+  function chainAlive(chain) {
+    return chainAliveByAgents(
+      chain.sessions.map((id) => liveAgent(id)),
+      chain.updatedAt,
+      Date.now(),
+      CHAIN_GRACE_MS
+    )
+  }
+
+  /**
    * 本项目内正在跑的收尾链（没有则 undefined）。
-   * 同一工作区只允许一条；超过 maxChainAgeMs 仍未完成的按失效处理，
-   * 避免进程重启后一条死链永远挡住手动触发。
+   * 同一工作区只允许一条；超过 maxChainAgeMs 或子代理早已不在的，
+   * 当场标 failed，避免死链永远挡住手动触发。
    */
   function projectRunningChain(session) {
     const workspaceId = workspaceOf(session)?.id
@@ -635,11 +670,12 @@ export function apply(ctx, config = {}) {
         ? chain.workspaceId === workspaceId
         : chain.cwd === cwd
       if (!sameProject) continue
-      if (now - chain.startedAt > cfg.maxChainAgeMs) {
+      const expired = now - chain.startedAt > cfg.maxChainAgeMs
+      if (expired || !chainAlive(chain)) {
         chain.status = 'failed'
         chain.updatedAt = now
         persist()
-        log(`收尾链 ${chain.rootId} 超过 ${Math.round(cfg.maxChainAgeMs / 3600000)} 小时未完成，按失效处理，允许重新触发`)
+        log(`收尾链 ${chain.rootId} 已无子代理在跑${expired ? '且超过最长存活' : ''}，标记为 failed，允许重新触发`)
         continue
       }
       return chain
@@ -1471,6 +1507,18 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     loadState()
+    // 重启后恢复出来的 running 链一定是断的：进程内 spawn 的子代理已随进程
+    // 消失，activation 的 Promise 也丢了，永远不会再推进。直接标 failed，
+    // 否则它会一直冒充「正在运行」，挡住手动触发。
+    let restoredDead = 0
+    for (const chain of chains.values()) {
+      if (chain.status !== 'running') continue
+      chain.status = 'failed'
+      chain.updatedAt = Date.now()
+      restoredDead += 1
+      log(`重启后恢复的收尾链 ${chain.rootId} 已中断，标记为 failed`)
+    }
+    if (restoredDead > 0) persist()
     log(`已启用（executor=${cfg.executor}，静默 ${Math.round(cfg.idleMs / 60000)} 分钟无动静才收尾，persona=${cfg.persona.file}，dryRun=${cfg.dryRun}）`)
     return () => {
       for (const entry of projectTimers.values()) clearTimeout(entry.timer)

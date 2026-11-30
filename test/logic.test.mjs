@@ -12,6 +12,7 @@ import {
   formatDecisionMessage,
   needsDecision,
   allIdle,
+  chainAliveByAgents,
   manualVerdict,
   parseAnswerJson,
   resolveConfig,
@@ -197,4 +198,19 @@ test('manualVerdict 只认两件事：链在跑 / 工作区有改动', () => {
   assert.equal(manualVerdict({ repo: false }).ok, false)
   assert.equal(manualVerdict({ repo: true, dirty: false }).ok, false)
   assert.match(manualVerdict({ repo: true, dirty: false }).text, /没有未提交改动/)
+})
+
+test('僵尸链判定：子代理不再 running 且过了宽限，就视为已死', () => {
+  const now = 1_000_000
+  const running = { status: 'running' }
+  const idle = { status: 'idle' }
+  const grace = 2 * 60 * 1000
+
+  // 有 agent 在跑 → 活
+  assert.equal(chainAliveByAgents([running], now - 3_600_000, now, grace), true)
+  // 没有 agent 在跑，但刚更新过（步骤切换）→ 算活
+  assert.equal(chainAliveByAgents([idle], now - 10_000, now, grace), true)
+  // 没有 agent 在跑、且早已不更新 → 死链（2026-11-30 blocked 悬案）
+  assert.equal(chainAliveByAgents([idle], now - 3_600_000, now, grace), false)
+  assert.equal(chainAliveByAgents([], now - 3_600_000, now, grace), false)
 })
