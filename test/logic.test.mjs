@@ -12,7 +12,9 @@ import {
   formatDecisionMessage,
   needsDecision,
   allIdle,
+  busyAgentsInProject,
   chainAliveByAgents,
+  sameRepo,
   manualVerdict,
   parseAnswerJson,
   resolveConfig,
@@ -213,4 +215,23 @@ test('僵尸链判定：子代理不再 running 且过了宽限，就视为已�
   // 没有 agent 在跑、且早已不更新 → 死链（2026-11-30 blocked 悬案）
   assert.equal(chainAliveByAgents([idle], now - 3_600_000, now, grace), false)
   assert.equal(chainAliveByAgents([], now - 3_600_000, now, grace), false)
+})
+
+test('sameRepo：同目录或父子目录算同一项目', () => {
+  assert.equal(sameRepo('/p/ppll', '/p/ppll'), true)
+  assert.equal(sameRepo('/p/ppll', '/p/ppll/sub'), true)
+  assert.equal(sameRepo('/p/ppll/sub', '/p/ppll'), true)
+  assert.equal(sameRepo('/p/ppll', '/p/other'), false)
+  assert.equal(sameRepo('', '/p/ppll'), false)
+})
+
+test('busyAgentsInProject：链已 failed 但子代理仍 running 也要算「别人在跑」', () => {
+  const list = [
+    { id: 'self', status: 'running', workspaceId: 'w1', cwd: '/p/ppll' },            // 自己，排除
+    { id: 'other-session', status: 'idle', workspaceId: 'w1', cwd: '/p/ppll' },       // 别的会话空闲，不算
+    { id: 'aa7e0d51', status: 'running', workspaceId: undefined, cwd: '/p/ppll' },    // 子代理：workspace 未知，靠 cwd 命中
+    { id: 'other-project', status: 'running', workspaceId: 'w2', cwd: '/p/other' },   // 别的项目，不算
+  ]
+  const busy = busyAgentsInProject(list, { workspaceId: 'w1', cwd: '/p/ppll', selfId: 'self' })
+  assert.deepEqual(busy.map((x) => x.id), ['aa7e0d51'])
 })

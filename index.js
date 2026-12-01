@@ -399,6 +399,30 @@ export function chainAliveByAgents(agents, updatedAt, now = Date.now(), graceMs 
   return now - updatedAt < graceMs
 }
 
+/** 两个路径是否同一项目（相同或互为父子目录）。 */
+export function sameRepo(a, b) {
+  if (a === b) return true
+  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false
+  return a.startsWith(b + '/') || b.startsWith(a + '/')
+}
+
+/**
+ * 从「活着的 agent 快照」里挑出本项目内、除自己以外、正在运行的。
+ * 每条形如 { id, status, workspaceId, cwd }。
+ *
+ * 2026-12-01：c2fde946 的链已 failed、子代理 aa7e0d51 却仍在跑，只用链状态
+ * 判断会漏掉它，结果和另一个会话（ff66b29f）的子代理抢同一个仓库。必须按
+ * 「真实活着的 agent」判，不能按链状态判。
+ */
+export function busyAgentsInProject(list, { workspaceId, cwd, selfId } = {}) {
+  return list.filter((item) => item !== undefined
+    && item.status === 'running'
+    && item.id !== selfId
+    && (workspaceId !== undefined && item.workspaceId !== undefined
+      ? item.workspaceId === workspaceId
+      : sameRepo(item.cwd, cwd)))
+}
+
 /** 从子代理结果里取纯文本（写日志用）。 */
 export function resultText(result) {
   try {
@@ -426,6 +450,8 @@ export function apply(ctx, config = {}) {
   const stageSessions = new Map()
   /** 项目级静默计时器：key（workspaceId 或 cwd）→ { timer, sessionId }。 */
   const projectTimers = new Map()
+  /** 正在启动收尾的项目（同步占位，堵住两会话计时器同时到期的竞态）。 */
+  const startingProjects = new Set()
   const toolCalled = new Map()
   const aborts = new Map()
   const childWaiters = new Map()
@@ -683,6 +709,28 @@ export function apply(ctx, config = {}) {
     return undefined
   }
 
+  /**
+   * 本项目内、除自己以外，还有哪些「活着的 agent」正在运行（含别的会话的
+   * 子代理）。这是「别人在跑，我就让路」的硬依据：只认真实 agent 状态，
+   * 不认链状态（链可能已 failed，但子代理还在跑）。
+   */
+  function projectLiveBusy(session) {
+    const agentsService = ctx.get('agents')
+    if (agentsService === undefined || typeof agentsService.list !== 'function') return []
+    const workspaceId = workspaceOf(session)?.id
+    const cwd = sessionCwd(session)
+    const snapshot = agentsService.list().map((agent) => {
+      const scoped = agent?.session
+      return {
+        id: scoped?.id,
+        status: agent?.status,
+        workspaceId: scoped === undefined ? undefined : workspaceOf(scoped)?.id,
+        cwd: scoped === undefined ? undefined : sessionCwd(scoped),
+      }
+    })
+    return busyAgentsInProject(snapshot, { workspaceId, cwd, selfId: session.id })
+  }
+
   /** 本项目内是否已有正在跑的收尾链。 */
   function projectHasRunningChain(session) {
     return projectRunningChain(session) !== undefined
@@ -849,10 +897,17 @@ export function apply(ctx, config = {}) {
 
     // 同一工作区只跑一条收尾链，不管是谁、从哪个会话触发的。
     if (projectHasRunningChain(session)) {
-      return { ok: false, text: '本项目已有收尾链在跑，等它结束再来。' }
+      return { ok: false, busy: true, text: '本项目已有收尾链在跑，等它结束再来。' }
     }
 
-    // 本项目其它会话必须都空闲（排除刚结束的触发者自己）。
+    // 别人在跑我就让路：本项目内除自己以外，还有任何活着的 agent 在 running
+    // （包括别的会话的子代理——链可能已 failed 但子代理仍在跑），就放弃本次。
+    const elsewhere = projectLiveBusy(session)
+    if (elsewhere.length > 0) {
+      return { ok: false, busy: true, text: `同项目还有 ${elsewhere.length} 个子代理/会话在运行，放弃本次收尾。` }
+    }
+
+    // 本项目其它会话必须都空闲（含触发会话自己）。
     if (!allProjectIdle(session)) {
       const busy = projectAgents(session).filter((agent) => !agentIdle(agent)).length
       return { ok: false, busy: true, text: `本项目还有 ${busy} 个会话在跑或排队（含当前会话），等它们结束再来。` }
@@ -868,16 +923,27 @@ export function apply(ctx, config = {}) {
       return { ok: false, text: '本项目本轮没有正常完成的回合（被中断或额度卡断），不启动收尾。' }
     }
 
-    const cwd = sessionCwd(session)
-    const git = await gitInfo(cwd)
-    if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
-    if (!git.dirty) return { ok: false, text: `工作区干净（${cwd}），没有未提交改动。` }
-    const changed = git.status.split('\n').length
-    if (cfg.dryRun) return { ok: false, text: `[dry-run] 有 ${changed} 项改动，本该启动收尾。` }
+    // 同步占位：两个会话的静默计时器可能同一拍到期，各自都还没 spawn 子代理，
+    // 光查链状态会互相看不见。占住项目后再做异步的 git 检查，杜绝双开。
+    const key = projectKey(session)
+    if (startingProjects.has(key)) {
+      return { ok: false, busy: true, text: '本项目正在启动收尾，放弃本次。' }
+    }
+    startingProjects.add(key)
+    try {
+      const cwd = sessionCwd(session)
+      const git = await gitInfo(cwd)
+      if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
+      if (!git.dirty) return { ok: false, text: `工作区干净（${cwd}），没有未提交改动。` }
+      const changed = git.status.split('\n').length
+      if (cfg.dryRun) return { ok: false, text: `[dry-run] 有 ${changed} 项改动，本该启动收尾。` }
 
-    clearProjectTimer(session)
-    await startChain(session, cwd, git)
-    return { ok: true, text: `已启动收尾：组件化整理 → 批判提交（${changed} 项改动）。` }
+      clearProjectTimer(session)
+      await startChain(session, cwd, git)
+      return { ok: true, text: `已启动收尾：组件化整理 → 批判提交（${changed} 项改动）。` }
+    } finally {
+      startingProjects.delete(key)
+    }
   }
 
   /**
@@ -885,27 +951,39 @@ export function apply(ctx, config = {}) {
    * 与自动触发（tryStartChain）分开，不再用自动那套门禁去拦用户。
    */
   async function manualStart(session) {
+    // 别人在跑我就让路：项目内已有收尾链、或任何别的会话/子代理还在 running，
+    // 都直接放弃本次（提示等待即可，不排队、不留状态）。
     const running = projectRunningChain(session)
-    if (running !== undefined) {
-      const stage = cfg.stages[running.stageIndex]
-      const verdict = manualVerdict({ chainStage: stage?.titlePrefix ?? '收尾链' })
-      log(`手动触发被拦：${verdict.text}`)
-      return verdict
+    const elsewhere = projectLiveBusy(session)
+    if (running !== undefined || elsewhere.length > 0) {
+      const stage = running !== undefined ? (cfg.stages[running.stageIndex]?.titlePrefix ?? '收尾') : '收尾子代理'
+      const text = `${stage} 正在运行，等它结束即可（不用再点）。`
+      log(`手动触发被拦：${text}`)
+      return { ok: false, running: true, text }
     }
-    const cwd = sessionCwd(session)
-    const git = await gitInfo(cwd)
-    const changed = typeof git.status === 'string'
-      ? git.status.split('\n').filter((line) => line.trim() !== '').length
-      : 0
-    const verdict = manualVerdict({ repo: git.repo, dirty: git.dirty === true, changed })
-    if (!verdict.ok) {
-      log(`手动触发未启动：${verdict.text}`)
-      return verdict
+    const key = projectKey(session)
+    if (startingProjects.has(key)) {
+      return { ok: false, running: true, text: '收尾正在启动，等它结束即可（不用再点）。' }
     }
-    clearProjectTimer(session)
-    await startChain(session, cwd, git)
-    log(`手动触发：${verdict.text}`)
-    return verdict
+    startingProjects.add(key)
+    try {
+      const cwd = sessionCwd(session)
+      const git = await gitInfo(cwd)
+      const changed = typeof git.status === 'string'
+        ? git.status.split('\n').filter((line) => line.trim() !== '').length
+        : 0
+      const verdict = manualVerdict({ repo: git.repo, dirty: git.dirty === true, changed })
+      if (!verdict.ok) {
+        log(`手动触发未启动：${verdict.text}`)
+        return verdict
+      }
+      clearProjectTimer(session)
+      await startChain(session, cwd, git)
+      log(`手动触发：${verdict.text}`)
+      return verdict
+    } finally {
+      startingProjects.delete(key)
+    }
   }
 
   async function evaluate(stale) {
@@ -922,8 +1000,9 @@ export function apply(ctx, config = {}) {
     const result = await tryStartChain(session)
     if (result.ok) return
     log(`不启动收尾：${result.text}`)
-    // 若只是本项目别的会话还在跑，20 分钟后再看一次（防对方长时间静默但在跑）。
-    if (result.busy === true) touchProject(session)
+    // 别人在跑就让路：直接放弃本次，清掉计时器、不重排（等于从来没来过）。
+    // 对方结束或用户再有新活动时会重新起算，不会在这里空转等待。
+    if (result.busy === true) clearProjectTimer(session)
   }
 
   async function startChain(root, cwd, git) {

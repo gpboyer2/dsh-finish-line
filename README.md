@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-18-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-20-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -21,6 +21,7 @@
 以下条件同时满足才启动：
 
 - **本项目内所有会话都空闲**：本项目（同一工作区）里没有会话在跑 `turn`（`agent.status === 'running'`，含等审批/等回答），也没有任何排队输入。别的项目的会话在跑与本项目无关，不等。
+- **同项目独占**：本项目内只要有**别的会话（含它的子代理）还在跑**，就放弃本次收尾——不排队、不重排计时，等于没来过。等别人跑完、或你下次有活动再重新起算；这样才能保证同项目永远只有一条收尾链在动，不会两个子代理抢同一个仓库。
 - **静默期**：本项目最后一次动静之后，还要整整 `idleMs`（默认 **20 分钟**）一次动静都没有。继续说话、开新会话、别的会话干活、工具调用——任何一样都算动静，**计时归零**。这是为了避免你干完一段、过几分钟又灵光一闪回来接着干时，和已经在跑的收尾子代理撞车。
 - **活必须真干完**：该会话最近一次 `turn/end` 的结束原因是 `completed`。被额度卡断（`error`）、用户主动中断（`aborted`）一律不触发——没干完就不进收尾。
 - 会话所在目录是 Git 仓库，且有改动。
@@ -104,7 +105,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 - **每个会话都能用**，但**整个项目共享同一个收尾标记**：本项目已经有一条收尾链在跑，再点会被拒绝（「本项目已有收尾链在跑」），不会几个会话各跑一遍。
 - **只认两件事**：① 本项目的收尾链是否正在运行——在跑就提示「正在运行，等它结束即可（不用再点）」；② 工作区有没有未提交改动——有就立刻启动。不再看「本轮有没有工具调用」「有没有 `completed` 回合」「别的会话是否在跑」：你主动触发，就按你的意图办。
 - 你只会看到两种结果：**允许触发**（「工作区有 N 项未提交改动，已启动收尾」）或 **正在运行**（「收尾② 组件化整理 正在运行，等它结束即可」）。工作区干净或不是 Git 仓库时也会明确说一句，不会点了没反应。
-- 「正在运行」只在**子代理真的还在跑**时才提示：插件会检查链名下会话的 agent 是否仍处于 running；子代理已被 blocked/中断、链却挂在 running 的僵尸链，会当场标为 failed 并放行手动触发。DSH 重启后从磁盘恢复的 running 链也会一律标死（进程内子代理已不存在）。
+- 「正在运行」只在**子代理真的还在跑**时才提示：插件直接扫描所有活着的 agent，本项目内除自己以外只要还有 agent 在 running（包括别的会话的子代理），就提示「正在运行，等它结束即可」；僵尸链（链标死但子代理早停）不算。DSH 重启后从磁盘恢复的 running 链一律标死。
 - 触发的就是同一条链：组件化整理 → 批判提交，`git diff` 是工作区级的，把这个项目所有会话的改动一起收拾。
 - 也可以走 HTTP：`POST /api/finish-line.trigger`，body `{"sessionId":"session-..."}`，返回 `{"ok":true|false,"text":"..."}`。给将来的会话按钮或外部脚本用。
 
@@ -189,7 +190,7 @@ cordis.patch.yml          bundle patch：插入插件行并给默认配置
 locale/zh.json            插件市场里的中文名与一句话描述
 locale/en.json            英文名与描述
 icon.svg                  插件图标
-test/logic.test.mjs       纯逻辑测试（18 条）
+test/logic.test.mjs       纯逻辑测试（20 条）
 ```
 
 只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
@@ -197,7 +198,7 @@ test/logic.test.mjs       纯逻辑测试（18 条）
 ## 测试
 
 ```sh
-npm test        # node --test，18 条
+npm test        # node --test，20 条
 ```
 
 覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错。
