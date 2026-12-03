@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-20-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-21-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -21,7 +21,7 @@
 以下条件同时满足才启动：
 
 - **本项目内所有会话都空闲**：本项目（同一工作区）里没有会话在跑 `turn`（`agent.status === 'running'`，含等审批/等回答），也没有任何排队输入。别的项目的会话在跑与本项目无关，不等。
-- **同项目独占**：本项目内只要有**别的会话（含它的子代理）还在跑**，就放弃本次收尾——不排队、不重排计时，等于没来过。等别人跑完、或你下次有活动再重新起算；这样才能保证同项目永远只有一条收尾链在动，不会两个子代理抢同一个仓库。
+- **同项目独占**：本项目内只要有**别的会话（含它的子代理）还在跑**，就放弃本次收尾——不排队、不重排计时，等于没来过。等别人跑完、或你下次有活动再重新起算；这样才能保证同项目永远只有一条收尾链在动，不会两个子代理抢同一个仓库。项目归属只按 workspaceId、或会话自己的 `header.cwd` 精确判断；**不拿默认目录兜底**，所以别的项目在跑绝不会拦到你（刚新建、还没确定目录的会话也不会被误算进某个项目）。
 - **静默期**：本项目最后一次动静之后，还要整整 `idleMs`（默认 **20 分钟**）一次动静都没有。继续说话、开新会话、别的会话干活、工具调用——任何一样都算动静，**计时归零**。这是为了避免你干完一段、过几分钟又灵光一闪回来接着干时，和已经在跑的收尾子代理撞车。
 - **活必须真干完**：该会话最近一次 `turn/end` 的结束原因是 `completed`。被额度卡断（`error`）、用户主动中断（`aborted`）一律不触发——没干完就不进收尾。
 - 会话所在目录是 Git 仓库，且有改动。
@@ -190,7 +190,7 @@ cordis.patch.yml          bundle patch：插入插件行并给默认配置
 locale/zh.json            插件市场里的中文名与一句话描述
 locale/en.json            英文名与描述
 icon.svg                  插件图标
-test/logic.test.mjs       纯逻辑测试（20 条）
+test/logic.test.mjs       纯逻辑测试（21 条）
 ```
 
 只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
@@ -198,7 +198,7 @@ test/logic.test.mjs       纯逻辑测试（20 条）
 ## 测试
 
 ```sh
-npm test        # node --test，20 条
+npm test        # node --test，21 条
 ```
 
 覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错。

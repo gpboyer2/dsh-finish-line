@@ -14,6 +14,7 @@ import {
   allIdle,
   busyAgentsInProject,
   chainAliveByAgents,
+  sameProjectIdentity,
   sameRepo,
   manualVerdict,
   parseAnswerJson,
@@ -226,12 +227,26 @@ test('sameRepo：同目录或父子目录算同一项目', () => {
 })
 
 test('busyAgentsInProject：链已 failed 但子代理仍 running 也要算「别人在跑」', () => {
+  const target = { id: 'self', workspaceId: 'w1', cwd: '/p/ppll' }
   const list = [
     { id: 'self', status: 'running', workspaceId: 'w1', cwd: '/p/ppll' },            // 自己，排除
     { id: 'other-session', status: 'idle', workspaceId: 'w1', cwd: '/p/ppll' },       // 别的会话空闲，不算
     { id: 'aa7e0d51', status: 'running', workspaceId: undefined, cwd: '/p/ppll' },    // 子代理：workspace 未知，靠 cwd 命中
     { id: 'other-project', status: 'running', workspaceId: 'w2', cwd: '/p/other' },   // 别的项目，不算
+    { id: 'no-cwd', status: 'running', workspaceId: undefined, cwd: '' },             // 没有 cwd，不算任何项目
   ]
-  const busy = busyAgentsInProject(list, { workspaceId: 'w1', cwd: '/p/ppll', selfId: 'self' })
+  const busy = busyAgentsInProject(list, target)
   assert.deepEqual(busy.map((x) => x.id), ['aa7e0d51'])
+})
+
+test('sameProjectIdentity：别的项目/无 cwd 都不会被误判成同一项目', () => {
+  // 两边 workspaceId 都有 → 必须相等
+  assert.equal(sameProjectIdentity({ workspaceId: 'w1', cwd: '/a' }, { workspaceId: 'w1', cwd: '/b' }), true)
+  assert.equal(sameProjectIdentity({ workspaceId: 'w1', cwd: '/a' }, { workspaceId: 'w2', cwd: '/a' }), false)
+  // 缺 workspaceId → 精确比 cwd
+  assert.equal(sameProjectIdentity({ cwd: '/p/ppll' }, { cwd: '/p/ppll' }), true)
+  assert.equal(sameProjectIdentity({ cwd: '/p/ppll' }, { cwd: '/p/other' }), false)
+  // 2026-12-03 事故：新会话还没有 cwd（不能用 defaultDirectory 兜底去匹配别的项目）
+  assert.equal(sameProjectIdentity({ cwd: '' }, { cwd: '/p/ppll' }), false)
+  assert.equal(sameProjectIdentity({}, { cwd: '/p/ppll' }), false)
 })

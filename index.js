@@ -407,6 +407,26 @@ export function sameRepo(a, b) {
 }
 
 /**
+ * 判断两个会话是否同一项目。只信两样：workspaceId（两边都有才比）、
+ * `session.header.cwd`（两边都非空才比，且要精确相等）。
+ *
+ * 绝不拿 workingDirectory.get() 的 defaultDirectory 兜底当项目身份——那会把
+ * 刚建、还没有 header.cwd 的新会话错算进「上次用过的目录」项目里，
+ * 从而被别的项目的收尾链误拦（2026-12-03 的事故）。不确定时按「不同项目」
+ * 处理：宁可放行，也不误拦别人的项目。
+ * @param {{workspaceId?: string, cwd?: string}} a
+ * @param {{workspaceId?: string, cwd?: string}} b
+ */
+export function sameProjectIdentity(a, b) {
+  if (a === undefined || b === undefined) return false
+  if (a.workspaceId !== undefined && b.workspaceId !== undefined) return a.workspaceId === b.workspaceId
+  const ac = typeof a.cwd === 'string' ? a.cwd : ''
+  const bc = typeof b.cwd === 'string' ? b.cwd : ''
+  if (ac !== '' && bc !== '') return ac === bc
+  return false
+}
+
+/**
  * 从「活着的 agent 快照」里挑出本项目内、除自己以外、正在运行的。
  * 每条形如 { id, status, workspaceId, cwd }。
  *
@@ -414,13 +434,11 @@ export function sameRepo(a, b) {
  * 判断会漏掉它，结果和另一个会话（ff66b29f）的子代理抢同一个仓库。必须按
  * 「真实活着的 agent」判，不能按链状态判。
  */
-export function busyAgentsInProject(list, { workspaceId, cwd, selfId } = {}) {
+export function busyAgentsInProject(list, target = {}) {
   return list.filter((item) => item !== undefined
     && item.status === 'running'
-    && item.id !== selfId
-    && (workspaceId !== undefined && item.workspaceId !== undefined
-      ? item.workspaceId === workspaceId
-      : sameRepo(item.cwd, cwd)))
+    && item.id !== target.id
+    && sameProjectIdentity(item, target))
 }
 
 /** 从子代理结果里取纯文本（写日志用）。 */
@@ -551,19 +569,6 @@ export function apply(ctx, config = {}) {
     return agents.get(sessionId)
   }
 
-  function sessionCwd(session) {
-    try {
-      const workingDirectory = ctx.get('workingDirectory')
-      if (workingDirectory !== undefined && typeof workingDirectory.get === 'function') {
-        const resolved = workingDirectory.get(session)
-        if (typeof resolved === 'string' && resolved !== '') return resolved
-      }
-    } catch {
-      // 退回 header
-    }
-    return session.header.cwd ?? process.cwd()
-  }
-
   function workspaceOf(session) {
     try {
       const registry = ctx.get('workspaceRegistry')
@@ -636,9 +641,10 @@ export function apply(ctx, config = {}) {
     if (workspace !== undefined && Array.isArray(workspace.sessionIds) && workspace.sessionIds.length > 0) {
       return workspace.sessionIds
     }
-    const cwd = sessionCwd(session)
+    const cwd = identityCwd(session)
+    if (cwd === '') return [session.id]
     const ids = rootAgents()
-      .filter((agent) => agent?.session !== undefined && sessionCwd(agent.session) === cwd)
+      .filter((agent) => agent?.session !== undefined && identityCwd(agent.session) === cwd)
       .map((agent) => agent.session.id)
     if (!ids.includes(session.id)) ids.push(session.id)
     return ids
@@ -687,15 +693,11 @@ export function apply(ctx, config = {}) {
    * 当场标 failed，避免死链永远挡住手动触发。
    */
   function projectRunningChain(session) {
-    const workspaceId = workspaceOf(session)?.id
-    const cwd = sessionCwd(session)
+    const selfId = { workspaceId: workspaceOf(session)?.id, cwd: identityCwd(session) }
     const now = Date.now()
     for (const chain of chains.values()) {
       if (chain.status !== 'running') continue
-      const sameProject = workspaceId !== undefined && chain.workspaceId !== undefined
-        ? chain.workspaceId === workspaceId
-        : chain.cwd === cwd
-      if (!sameProject) continue
+      if (!sameProjectIdentity({ workspaceId: chain.workspaceId, cwd: chain.cwd }, selfId)) continue
       const expired = now - chain.startedAt > cfg.maxChainAgeMs
       if (expired || !chainAlive(chain)) {
         chain.status = 'failed'
@@ -717,18 +719,17 @@ export function apply(ctx, config = {}) {
   function projectLiveBusy(session) {
     const agentsService = ctx.get('agents')
     if (agentsService === undefined || typeof agentsService.list !== 'function') return []
-    const workspaceId = workspaceOf(session)?.id
-    const cwd = sessionCwd(session)
+    const target = { id: session.id, workspaceId: workspaceOf(session)?.id, cwd: identityCwd(session) }
     const snapshot = agentsService.list().map((agent) => {
       const scoped = agent?.session
       return {
         id: scoped?.id,
         status: agent?.status,
         workspaceId: scoped === undefined ? undefined : workspaceOf(scoped)?.id,
-        cwd: scoped === undefined ? undefined : sessionCwd(scoped),
+        cwd: scoped === undefined ? undefined : identityCwd(scoped),
       }
     })
-    return busyAgentsInProject(snapshot, { workspaceId, cwd, selfId: session.id })
+    return busyAgentsInProject(snapshot, target)
   }
 
   /** 本项目内是否已有正在跑的收尾链。 */
@@ -816,6 +817,12 @@ export function apply(ctx, config = {}) {
    */
   const projectKeyCache = new Map()
 
+  /** 项目身份用的路径：只取会话自己的 header.cwd，绝不拿 defaultDirectory 兜底。 */
+  function identityCwd(session) {
+    const cwd = session?.header?.cwd
+    return typeof cwd === 'string' ? cwd : ''
+  }
+
   function projectKey(session) {
     const cached = projectKeyCache.get(session.id)
     const workspaceId = workspaceOf(session)?.id
@@ -833,7 +840,7 @@ export function apply(ctx, config = {}) {
       return workspaceId
     }
     if (cached !== undefined) return cached
-    const key = sessionCwd(session)
+    const key = identityCwd(session) || `session:${session.id}`
     projectKeyCache.set(session.id, key)
     return key
   }
@@ -931,7 +938,8 @@ export function apply(ctx, config = {}) {
     }
     startingProjects.add(key)
     try {
-      const cwd = sessionCwd(session)
+      const cwd = identityCwd(session)
+      if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不启动收尾。' }
       const git = await gitInfo(cwd)
       if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
       if (!git.dirty) return { ok: false, text: `工作区干净（${cwd}），没有未提交改动。` }
@@ -958,7 +966,7 @@ export function apply(ctx, config = {}) {
     if (running !== undefined || elsewhere.length > 0) {
       const stage = running !== undefined ? (cfg.stages[running.stageIndex]?.titlePrefix ?? '收尾') : '收尾子代理'
       const text = `${stage} 正在运行，等它结束即可（不用再点）。`
-      log(`手动触发被拦：${text}`)
+      log(`手动触发被拦：${text}｜本会话 ws=${workspaceOf(session)?.id ?? '-'} cwd=${identityCwd(session) || '-'}；在跑链 ws=${running?.workspaceId ?? '-'} cwd=${running?.cwd ?? '-'}；其它 running=${elsewhere.map((x) => x.id).join(',') || '-'}`)
       return { ok: false, running: true, text }
     }
     const key = projectKey(session)
@@ -967,7 +975,8 @@ export function apply(ctx, config = {}) {
     }
     startingProjects.add(key)
     try {
-      const cwd = sessionCwd(session)
+      const cwd = identityCwd(session)
+      if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不触发。' }
       const git = await gitInfo(cwd)
       const changed = typeof git.status === 'string'
         ? git.status.split('\n').filter((line) => line.trim() !== '').length

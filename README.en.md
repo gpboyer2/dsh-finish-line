@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-20-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-21-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finished, it automatically runs two commands in series:
@@ -21,7 +21,7 @@ A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finis
 All conditions must hold at once:
 
 - **All sessions in this project are idle**: within this project (same workspace), no session is running a `turn` (`agent.status === 'running'`, including waiting on an approval or answer) and none has queued input. Sessions in other projects do not matter and are not waited on.
-- **Project exclusivity**: if any **other session in this project (including its subagents) is still running**, this round is abandoned — no queueing, no timer reschedule, as if it never happened. It re-arms when the others finish or you next have activity. This guarantees at most one wrap-up chain per project, so two subagents never fight over the same repo.
+- **Project exclusivity**: if any **other session in this project (including its subagents) is still running**, this round is abandoned — no queueing, no timer reschedule, as if it never happened. It re-arms when the others finish or you next have activity. This guarantees at most one wrap-up chain per project, so two subagents never fight over the same repo. Project identity is decided only by workspaceId, or by the session's own `header.cwd` (exact match) — **never by the default directory** — so activity in another project can never block you, and a brand-new session without a resolved directory is not misattributed to some project.
 - **Idle period**: after the project's last activity, a full `idleMs` (**20 minutes** by default) must pass with no activity at all. Sending another message, opening a new session, another session working, a tool call — any of these counts as activity and **resets the timer**. This prevents colliding with wrap-up subagents that are already running when you come back with a new idea a few minutes later.
 - **The work must actually be done**: the most recent `turn/end` reason must be `completed`. Quota-cut short (`error`), user interruption (`aborted`), or anything else never triggers — unfinished work does not enter the wrap-up.
 - The session directory is a Git repository with changes.
@@ -190,7 +190,7 @@ cordis.patch.yml        bundle patch: inserts the plugin line and supplies defau
 locale/zh.json          Chinese name and one-line description for the plugin market
 locale/en.json          English name and description
 icon.svg                Plugin icon
-test/logic.test.mjs     Pure-logic tests (20)
+test/logic.test.mjs     Pure-logic tests (21)
 ```
 
 Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`) and Node built-in modules; no build step; state and logs both live under `~/.dsh`.
@@ -198,7 +198,7 @@ Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionCont
 ## Tests
 
 ```sh
-npm test        # node --test, 20 tests
+npm test        # node --test, 21 tests
 ```
 
 Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output.
