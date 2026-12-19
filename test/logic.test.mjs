@@ -276,13 +276,14 @@ test('子代理入参按宿主契约铺平：parent/prompt 在顶层，没有 re
   assert.equal('request' in spec, false)
 })
 
-test('同一轮工作只收尾一次：链结束后没有新用户消息/工具调用就不重复，有新动作才放行', () => {
-  const done = { status: 'done', workSeq: 7 }
-  assert.equal(chainCoversCurrentWork(done, 7), true, '序号没变 = 还是同一轮')
-  assert.equal(chainCoversCurrentWork(done, 6), true, '序号更小也不可能重来')
-  assert.equal(chainCoversCurrentWork(done, 8), false, '用户又发了消息或调了工具，允许新一轮收尾')
-  assert.equal(chainCoversCurrentWork({ status: 'failed', workSeq: 7 }, 7), true, '失败的旧链同样不空转重试')
-  assert.equal(chainCoversCurrentWork({ status: 'failed', workSeq: 7 }, 8), false, '有新工作可以再起一条')
-  assert.equal(chainCoversCurrentWork({ status: 'running', workSeq: 7 }, 9), true, '运行中的链始终挡住重复')
-  assert.equal(chainCoversCurrentWork({ status: 'done' }, 1), false, '旧状态没记序号，按可重新判定处理')
+test('同一轮工作只收尾一次：链结束后没有新工具调用就不重复，有新工具调用才放行', () => {
+  const done = { status: 'done', workAt: 1000 }
+  assert.equal(chainCoversCurrentWork(done, 1000), true, '时间没变 = 还是同一轮')
+  assert.equal(chainCoversCurrentWork(done, 900), true, '最后一次工作更早也不可能重来')
+  assert.equal(chainCoversCurrentWork(done, 2000), false, '用户又让 AI 干活调了工具，允许新一轮收尾')
+  assert.equal(chainCoversCurrentWork({ status: 'failed', workAt: 1000 }, 1000), true, '失败的旧链同样不空转重试')
+  assert.equal(chainCoversCurrentWork({ status: 'failed', workAt: 1000 }, 2000), false, '有新工作可以再起一条')
+  assert.equal(chainCoversCurrentWork({ status: 'running', workAt: 1000 }, 2000), true, '运行中的链始终挡住重复')
+  assert.equal(chainCoversCurrentWork({ status: 'done' }, 0), true, '旧状态没记时间：重启后没有新动作就不重来')
+  assert.equal(chainCoversCurrentWork({ status: 'done' }, 2000), false, '旧状态没记时间：有新的工具调用仍可触发')
 })

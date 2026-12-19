@@ -51,7 +51,7 @@ all sessions in this project idle ──▶ 20 minutes with no activity (any act
 - When A ends, subagent B starts and runs "critical commit": it calls `cc-git-commit` to review the diff in batches, commit, and push.
 - Each step is one verbatim sentence, configured in `stages`. Subagents start from an empty conversation and receive **only that sentence, with no extra prompt**; they read `git diff` themselves and work from the repository context they find.
 - No `agentOptions` is passed. Subagents inherit the parent session's provider / model / reasoning tier and are not downgraded to profile defaults.
-- One chain per round of work. After a chain ends (done or failed), the quiet timer will not wrap the same round again unless a new user message or tool call has happened; new work allows a new chain. Manual `/finish` is not limited by this. Chain state is written to disk and restored from the state file after a DSH restart.
+- One chain per round of work. After a chain ends (done or failed), the quiet timer will not wrap the same round again unless a new tool call has happened; a later tool call means new work and allows a new chain. Manual `/finish` is not limited by this. Chain state is written to disk and restored from the state file after a DSH restart.
 - A turn does not end while the AI is asking a question in the task session, so the chain does not start. It does not answer on the session's behalf.
 
 ## Quick start

@@ -236,21 +236,24 @@ export function subagentActivationSpec({ provider, label, request, signal }) {
 
 /**
  * 已结束的收尾链是否已经覆盖当前这一轮工作：自这条链启动以来，
- * 本项目再没有出现新的用户消息或工具调用。
+ * 本项目再没有出现新的工具调用。
  *
  * 用来堵住「完成后删掉旧链 → 静默计时器到点 → 同一轮再收尾一次」的循环：
  * 会话的「本轮干过活」标志和最近回合结束原因都是整轮有效的，链一删，
  * 它们仍然为真，同一轮就会被反复收尾。
  *
- * @param {{status?: string, workSeq?: number}} chain
- * @param {number} currentWorkSeq 本项目当前的工作活动序号
+ * 用「最后一次工作活动的时间」判定，而不是进程内递增序号：时间在
+ * DSH 重启后仍然可比，序号会从 0 重新数，旧链会把重启后的新消息误拦掉。
+ *
+ * @param {{status?: string, workAt?: number}} chain
+ * @param {number} currentWorkAt 本项目最后一次工具调用的时间
  */
-export function chainCoversCurrentWork(chain, currentWorkSeq) {
+export function chainCoversCurrentWork(chain, currentWorkAt) {
   if (chain === null || typeof chain !== 'object') return false
   if (chain.status === 'running') return true
-  const at = Number(chain.workSeq)
+  const at = Number(chain.workAt ?? 0)
   if (!Number.isFinite(at)) return false
-  return Number(currentWorkSeq) <= at
+  return Number(currentWorkAt) <= at
 }
 
 function guardHome() {
@@ -513,13 +516,14 @@ export function apply(ctx, config = {}) {
   /** 每个会话最近一次 turn/end 的 reason.kind（completed / error / aborted / …）。 */
   const turnEnds = new Map()
   /**
-   * 工作活动序号：每出现一次用户消息或工具调用就全局递增，并按项目记住最新值。
-   * 每条收尾链启动时记下当时的序号；链结束后序号没变，说明还是同一轮工作，
-   * 不再重复收尾。只认用户消息和工具调用，turn/end、agent/created、子代理和
-   * 收尾阶段会话自身的活动都不算「新工作」。
+   * 每个项目最后一次「工作活动」的时间：工具调用。
+   * 每条收尾链启动时记下它；链结束后时间没变，说明还是同一轮工作，
+   * 不再重复收尾。只认工具调用，turn/end、agent/created、子代理和
+   * 收尾阶段会话自身的活动都不算「新工作」；用户只发一句话没调工具，
+   * 那也只是问候或问答，不算新的一轮工作。
+   * 用时间而不是进程内序号，是为了 DSH 重启后仍能正确区分「同一轮」与「新一轮」。
    */
-  let workCounter = 0
-  const projectWorkSeq = new Map()
+  const projectLastWorkAt = new Map()
   let personaCache
 
   /* ---------------- 日志与状态 ---------------- */
@@ -562,7 +566,7 @@ export function apply(ctx, config = {}) {
       status: raw.status === 'done' || raw.status === 'failed' ? raw.status : 'running',
       startedAt: Number.isFinite(Number(raw.startedAt)) ? Number(raw.startedAt) : 0,
       updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
-      workSeq: Number.isFinite(Number(raw.workSeq)) ? Number(raw.workSeq) : 0,
+      workAt: Number.isFinite(Number(raw.workAt)) ? Number(raw.workAt) : 0,
     }
   }
 
@@ -943,10 +947,10 @@ export function apply(ctx, config = {}) {
       return { ok: false, text: '该会话的收尾链还在运行。' }
     }
     if (previous !== undefined) {
-      const currentWorkSeq = projectWorkSeq.get(projectKey(session)) ?? 0
-      if (chainCoversCurrentWork(previous, currentWorkSeq)) {
-        log(`会话 ${session.id} 本轮已收尾过（${previous.status}），没有新的用户消息或工具调用，不重复收尾`)
-        return { ok: false, text: '本轮工作已经收尾过，没有新的消息或工具调用，不重复收尾。' }
+      const currentWorkAt = projectLastWorkAt.get(projectKey(session)) ?? 0
+      if (chainCoversCurrentWork(previous, currentWorkAt)) {
+        log(`会话 ${session.id} 本轮已收尾过（${previous.status}），没有新的工具调用，不重复收尾`)
+        return { ok: false, text: '本轮工作已经收尾过，没有新的工具调用，不重复收尾。' }
       }
     }
 
@@ -1079,7 +1083,7 @@ export function apply(ctx, config = {}) {
       status: 'running',
       startedAt: Date.now(),
       updatedAt: Date.now(),
-      workSeq: projectWorkSeq.get(projectKey(root)) ?? 0,
+      workAt: projectLastWorkAt.get(projectKey(root)) ?? 0,
     }
     chains.set(root.id, chain)
     persist()
@@ -1499,8 +1503,8 @@ export function apply(ctx, config = {}) {
       if (!isStage && !isSubagent && (event.type === 'tool/call' || event.type === 'user/message' || event.type === 'turn/start' || event.type === 'turn/end')) {
         touchProject(session)
       }
-      if (!isStage && !isSubagent && (event.type === 'user/message' || event.type === 'tool/call')) {
-        projectWorkSeq.set(projectKey(session), ++workCounter)
+      if (!isStage && !isSubagent && event.type === 'tool/call') {
+        projectLastWorkAt.set(projectKey(session), Date.now())
       }
       if (event.type === 'tool/call') {
         toolCalled.set(session.id, true)
