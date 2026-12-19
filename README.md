@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-21-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-23-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -51,7 +51,7 @@
 - A 结束后启动子代理 B，执行「批判提交」：调 `cc-git-commit` 分批审 diff、提交、推送。
 - 两步各是一句原话，在 `stages` 里配置。子代理从空对话开始，**只收到这一句，没有任何额外提示词**；自己看 `git diff`，结合仓库上下文干活。
 - 不传 `agentOptions`，子代理继承父会话的 provider / model / 推理档，不会被 profile 的默认值降级。
-- 一条链只跑一次。链状态落盘，DSH 重启后从状态文件恢复，不会重开。
+- 同一轮工作只收尾一次。链结束（完成或失败）后，只要没再出现新的用户消息或工具调用，静默期到点也不会把同一轮再收尾一遍；又发了消息、又调了工具（即新工作），才允许起下一条链。手动 `/finish` 不受此限。链状态落盘，DSH 重启后从状态文件恢复。
 - 任务会话里 AI 提问时回合不结束，收尾链不会启动；它不替你回答。
 
 ## 快速开始

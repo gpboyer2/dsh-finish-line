@@ -14,6 +14,7 @@ import {
   allIdle,
   busyAgentsInProject,
   chainAliveByAgents,
+  chainCoversCurrentWork,
   sameProjectIdentity,
   sameRepo,
   manualVerdict,
@@ -273,4 +274,15 @@ test('子代理入参按宿主契约铺平：parent/prompt 在顶层，没有 re
   assert.equal(spec.agentPreset, 'default')
   assert.equal(spec.delivery, 'caller')
   assert.equal('request' in spec, false)
+})
+
+test('同一轮工作只收尾一次：链结束后没有新用户消息/工具调用就不重复，有新动作才放行', () => {
+  const done = { status: 'done', workSeq: 7 }
+  assert.equal(chainCoversCurrentWork(done, 7), true, '序号没变 = 还是同一轮')
+  assert.equal(chainCoversCurrentWork(done, 6), true, '序号更小也不可能重来')
+  assert.equal(chainCoversCurrentWork(done, 8), false, '用户又发了消息或调了工具，允许新一轮收尾')
+  assert.equal(chainCoversCurrentWork({ status: 'failed', workSeq: 7 }, 7), true, '失败的旧链同样不空转重试')
+  assert.equal(chainCoversCurrentWork({ status: 'failed', workSeq: 7 }, 8), false, '有新工作可以再起一条')
+  assert.equal(chainCoversCurrentWork({ status: 'running', workSeq: 7 }, 9), true, '运行中的链始终挡住重复')
+  assert.equal(chainCoversCurrentWork({ status: 'done' }, 1), false, '旧状态没记序号，按可重新判定处理')
 })
