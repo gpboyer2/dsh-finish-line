@@ -216,6 +216,24 @@ function describeError(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * 组装 subagents.startActivation 的入参。
+ *
+ * 宿主契约：SubagentActivationSpec 直接 extends SubagentStartRequest，
+ * prompt / parent / cwd / maxDepth / agentPreset / agentOptions 都必须在顶层。
+ * 早先把整包塞进 request 字段，宿主读 spec.parent.id 时 parent 是 undefined，
+ * 于是每次启动子代理都抛「Cannot read properties of undefined (reading 'id')」。
+ */
+export function subagentActivationSpec({ provider, label, request, signal }) {
+  return {
+    provider,
+    label,
+    ...request,
+    signal,
+    delivery: 'caller',
+  }
+}
+
 function guardHome() {
   return process.env.DSH_PROFILE_DIR ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
 }
@@ -1070,13 +1088,12 @@ export function apply(ctx, config = {}) {
       if (preset !== undefined && preset !== '') request.agentPreset = preset
       if (cfg.subagent.agentOptions !== null) request.agentOptions = cfg.subagent.agentOptions
 
-      const activation = await subagents.startActivation({
+      const activation = await subagents.startActivation(subagentActivationSpec({
         provider: cfg.subagent.provider,
         label: `${stage.titlePrefix} · ${chain.rootTitle || chain.rootId}`.slice(0, 60),
         request,
         signal: abort.signal,
-        delivery: 'caller',
-      })
+      }))
       chain.currentSessionId = activation.childId
       chain.sessions.push(activation.childId)
       chain.updatedAt = Date.now()

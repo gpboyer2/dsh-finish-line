@@ -19,6 +19,7 @@ import {
   manualVerdict,
   parseAnswerJson,
   resolveConfig,
+  subagentActivationSpec,
   stageTitle,
   validateAnswers,
 } from '../index.js'
@@ -249,4 +250,27 @@ test('sameProjectIdentity：别的项目/无 cwd 都不会被误判成同一项�
   // 2026-12-03 事故：新会话还没有 cwd（不能用 defaultDirectory 兜底去匹配别的项目）
   assert.equal(sameProjectIdentity({ cwd: '' }, { cwd: '/p/ppll' }), false)
   assert.equal(sameProjectIdentity({}, { cwd: '/p/ppll' }), false)
+})
+
+test('子代理入参按宿主契约铺平：parent/prompt 在顶层，没有 request 这一层', () => {
+  // 2026-12-17 起的故障：整包塞进 request，宿主读 spec.parent.id 时 parent 为
+  // undefined，启动子代理必然抛 Cannot read properties of undefined (reading 'id')。
+  const parent = { id: 'session-root' }
+  const prompt = [{ type: 'text', text: '整理公共函数' }]
+  const request = { prompt, parent, cwd: '/p/ppll', maxDepth: 1, agentPreset: 'default' }
+  const spec = subagentActivationSpec({
+    provider: 'spawn',
+    label: '收尾② 组件化整理 · 标题',
+    request,
+    signal: new AbortController().signal,
+  })
+
+  assert.equal(spec.parent, parent)
+  assert.equal(spec.parent.id, 'session-root')
+  assert.deepEqual(spec.prompt, prompt)
+  assert.equal(spec.cwd, '/p/ppll')
+  assert.equal(spec.maxDepth, 1)
+  assert.equal(spec.agentPreset, 'default')
+  assert.equal(spec.delivery, 'caller')
+  assert.equal('request' in spec, false)
 })
