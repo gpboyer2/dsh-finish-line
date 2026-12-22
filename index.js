@@ -713,6 +713,7 @@ export function apply(ctx, config = {}) {
       return
     }
 
+    await host.pinSession(created.sessionId)
     const text = buildStagePrompt(stage)
     const abort = new AbortController()
     try {

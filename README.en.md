@@ -83,6 +83,7 @@ On a first install, run with `dryRun: true`: logs only, no code changes. Turn it
 | Idle period | Starts only after 20 minutes of no activity in this project; any activity resets the timer, so it never collides with you coming back to continue. |
 | Manual early run | Type `/finish` in any session to start this project's wrap-up immediately, skipping the idle wait; the project shares one chain, so repeat triggers are refused. |
 | Two serial steps | The next step starts only after the previous step's session ends; order is changed in `stages`. |
+| Pinned wrap-up sessions | Each wrap-up session is pinned as soon as it opens, so it leads the session list in its Workspace; it stays pinned after the chain ends. |
 | Fresh sessions | No inherited chat history or injected context; only the step sentence, nothing more. |
 | Model inheritance | `agentOptions: null`; keeps the parent session's model and reasoning tier. |
 | Two executors | `session` (default, two new sessions, visible in the sidebar) or `subagent` (not listed in the sidebar). |

@@ -33,6 +33,7 @@ function fakeHost(cwd) {
   const prompts = []
   const renames = []
   const subagentCalls = []
+  const pinned = []
   let nextStage = 0
 
   const add = (id, header) => {
@@ -84,6 +85,14 @@ function fakeHost(cwd) {
           },
         }
       }
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [],
+          async pinSession(sessionId) {
+            pinned.push(sessionId)
+          },
+        }
+      }
       return undefined
     },
     on(event, handler) {
@@ -119,7 +128,7 @@ function fakeHost(cwd) {
     for (const handler of handlers.get('session/event') ?? []) handler(session, event)
   }
 
-  return { ctx, root, sessions, agents, commands, requests, prompts, renames, subagentCalls, effects, emit }
+  return { ctx, root, sessions, agents, commands, requests, prompts, renames, subagentCalls, pinned, effects, emit }
 }
 
 test('默认执行器 session：/finish 串行打开两个新会话，前一个结束后才开下一个', async () => {
@@ -149,6 +158,7 @@ test('默认执行器 session：/finish 串行打开两个新会话，前一个�
     assert.equal(host.prompts.length, 1)
     assert.equal(host.prompts[0].request.content[0].text, DEFAULTS.stages[0].prompt)
     assert.equal(host.subagentCalls.length, 0, '默认执行器不应调用子代理')
+    assert.deepEqual(host.pinned, ['stage-1'], '第一个收尾会话打开后立即置顶')
     assert.match(host.renames[0].title, /^收尾② 组件化整理 ← /)
 
     // 第一步还在跑：手动再触发会被拦，不会提前开第二个会话。
@@ -169,6 +179,7 @@ test('默认执行器 session：/finish 串行打开两个新会话，前一个�
     assert.equal(host.prompts[1].request.sessionId, 'stage-2')
     assert.equal(host.prompts[1].request.content[0].text, DEFAULTS.stages[1].prompt)
     assert.match(host.renames[1].title, /^收尾③ 批判提交 ← /)
+    assert.deepEqual(host.pinned, ['stage-1', 'stage-2'], '第二个收尾会话打开后也置顶')
 
     const stageTwo = host.sessions.get('stage-2')
     const stageTwoAgent = host.agents.get('stage-2')
