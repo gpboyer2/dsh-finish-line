@@ -45,6 +45,8 @@
   },
   "files": [
     "index.js",
+    "utils/",
+    "persona/",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

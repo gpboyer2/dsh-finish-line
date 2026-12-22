@@ -6,7 +6,9 @@
  *   ② 批判式提交（调 cc-git-commit、分批推送、审 diff 找隐患/bug/遗漏）
  *
  * 两种执行器（config.executor）：
- *   - `subagent`（默认）：进程内 spawn 子代理。**不传 agentOptions → 继承父会话
+ *   - `session`（默认）：串行开两个全新顶层会话（侧边栏可见），每步一句
+ *     步骤原话；这条路的人格介入形态是拦 user-questions/request 代答。
+ *   - `subagent`：进程内 spawn 子代理。**不传 agentOptions → 继承父会话
  *     的 provider/model/推理档**（父会话是满血模型，子代理不再被 profile 里的
  *     27B 默认值拖低）；空对话开始 + 只发两句话，父上下文不会渗进来；子代理
  *     侧边栏隐藏，要接手在父会话的子代理面板里看。代价：子代理**不能**
@@ -14,8 +16,6 @@
  *     的事它会在汇报里说「定不了」，插件检测到信号就请蒸馏人格（本仓库
  *     persona/persona.md）替它拍板，决定发回同一个子代理继续。子代理只收
  *     步骤原话，不预置任何额外提示词。
- *   - `session`：开两个全新顶层会话（侧边栏可见），老路；这条路的人格介入
- *     形态是拦 user-questions/request 代答。
  *
  * 人格（用户 2026-11-25 定死，不可退让）：
  *   - 蒸馏产物与本插件同仓库（persona/persona.md），装上就在，不依赖任何
@@ -35,17 +35,52 @@
  *     结束，链也不会启动）。
  *   - plan-review（计划审批）不代答，宁可挂住；代答失败一律 next() 交回真人。
  *
+ * 本文件只做插件装配与流程编排；公共函数按职责拆在 utils/ 下：
+ *   utils/config.js    配置默认值与校验
+ *   utils/stage.js     步骤标题与首条提示词
+ *   utils/questions.js 提问裁剪、答案校验/解析、代答展示、信号检测
+ *   utils/session.js   agent / 项目 / 链的纯判定
+ *   utils/subagent.js  子代理启动入参（宿主契约）
+ *   utils/text.js      会话事件与子代理结果的文本提取
+ *   utils/git.js       git 探测与改动统计
+ *   utils/state.js     日志、决策台账、链状态落盘
+ *   utils/persona.js   蒸馏人格组件（读人格、调宿主默认模型拍板/代答）
+ *   utils/http.js      JSON 响应
+ *   utils/errors.js    错误文本
+ *
  * 只用 ctx 注入的宿主服务与 Node 内置模块，link 安装最稳。
  *
  * @module dsh-finish-line
  */
 
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
+
+import { DEFAULTS, resolveConfig } from './utils/config.js'
+import { describeError } from './utils/errors.js'
+import { countStatusEntries, createGit } from './utils/git.js'
+import { jsonResponse } from './utils/http.js'
+import { buildUserMessage, createPersonaClient } from './utils/persona.js'
+import {
+  answerDisplay,
+  formatDecisionMessage,
+  needsDecision,
+  questionsForModel,
+} from './utils/questions.js'
+import {
+  allIdle,
+  busyAgentsInProject,
+  chainAliveByAgents,
+  chainCoversCurrentWork,
+  isAgentIdle,
+  isInboxEmpty,
+  manualVerdict,
+  sameProjectIdentity,
+  sessionHasToolCall,
+} from './utils/session.js'
+import { buildStagePrompt, stageTitle } from './utils/stage.js'
+import { createDecisionLedger, createLogger, createStateStore, stateFile } from './utils/state.js'
+import { subagentActivationSpec } from './utils/subagent.js'
+import { lastAssistantText, resultText } from './utils/text.js'
 
 /** 插件 id，需与 cordis.patch.yml 的 id 一致。 */
 export const name = 'dsh-finish-line'
@@ -62,440 +97,29 @@ export const FINISH_COMMAND = 'finish'
 /** 手动触发收尾的 HTTP 路由，给会话按钮或外部脚本用。 */
 export const TRIGGER_PATH = '/api/finish-line.trigger'
 
-/** 统一 JSON 响应（路由用）。 */
-function jsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-}
-
-const STATE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
-const STATE_MAX_CHAINS = 300
-
-/** 插件目录（人格产物随仓库分发，装上就在）。 */
-const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
-
-/** 默认配置。 */
-export const DEFAULTS = {
-  enabled: true,
-  /** `subagent`（默认，省 token、满血、空对话）或 `session`（新会话，侧栏可见）。 */
-  executor: 'subagent',
-  /** 只写日志、不真跑（首次安装先观察用）。 */
-  dryRun: false,
-  /**
-   * 静默期：本项目最后一次活动之后，整整这段时间没有任何动静（继续说话、
-   * 新开会话、别的会话干活都算动静）才启动收尾。默认 20 分钟，避免用户
-   * 灵光一闪回来接着干时和已在跑的收尾子代理撞车。
-   */
-  idleMs: 20 * 60 * 1000,
-  /** 本次会话至少发生过一次工具调用才算「干过活」，纯问答不触发。 */
-  requireToolCall: true,
-  maxChainAgeMs: 6 * 60 * 60 * 1000,
-  gitTimeoutMs: 8000,
-  /** 收尾两步。 */
-  stages: [
-    {
-      id: 'refactor',
-      titlePrefix: '收尾② 组件化整理',
-      prompt: 'git diff 将公共函数整理到 utils 相关模块中，要求在组件化、模块化的指导思路下举一反三，以此类推；',
-    },
-    {
-      id: 'commit',
-      titlePrefix: '收尾③ 批判提交',
-      prompt: '调用技能 cc-git-commit 同步并推送代码，分批，注意 diff 的过程中批判下、看看有没有隐患、bug、遗漏；',
-    },
-  ],
-  subagent: {
-    /** 进程内 spawn 后端名。 */
-    provider: 'spawn',
-    /**
-     * 子代理模型路由。null = 不传 agentOptions，继承父会话的 provider/model/
-     * reasoningEffort（父会话是满血模型时，子代理也是）。
-     */
-    agentOptions: null,
-    /** 子代理汇报里出现这些信号，必然把人格请出来拍板（非开关，无退出条件）。 */
-    decideKeywords: [
-      '无法继续',
-      '无法确定',
-      '不确定',
-      '需要确认',
-      '需要决定',
-      '需要拍板',
-      '请你决定',
-      'waiting for confirmation',
-    ],
-    /** 注入人格后，等它这一轮结束的上限。 */
-    decideMaxWaitMs: 600000,
-  },
-  persona: {
-    /**
-     * 蒸馏人格文件，随本仓库分发（不存在 = 安装损坏，直接报错，不用内置
-     * 假人格兜底）。
-     */
-    file: path.join(PLUGIN_DIR, 'persona', 'persona.md'),
-    maxContextBytes: 24576,
-    maxOutputTokens: 700,
-    timeoutMs: 90000,
-    retries: 1,
-  },
-  logFile: path.join(os.homedir(), '.dsh', 'logs', 'finish-line.log'),
-  /**
-   * 决策台账：人格代答/拍板的完整记录（问题、全部选项、答案），JSONL 一行
-   * 一条，供事后复盘。不写进仓库，属于本机运行时数据。
-   */
-  decisionsFile: path.join(os.homedir(), '.dsh', 'finish-line.decisions.jsonl'),
-}
-
-/** 代答的系统提示（人格文件之后追加）。 */
-const PERSONA_RULES = [
-  '',
-  '硬性规则：',
-  '1. 只能从给出的 options 里选 label，不要发明新选项；只有所有选项都不合适，才用 custom 补充理由。',
-  '2. 单选：selected 恰好一个；给 custom 时 selected 置空（custom 覆盖单选）。',
-  '3. 多选：selected 可多个，可再补 custom。',
-  '4. 没有 options 的问题（纯填空）：selected 为空，只能给 custom。',
-  '5. 只输出一个 JSON 对象，不要 Markdown、不要解释：',
-  '   {"answers":[{"id":"<问题id>","selected":["<选项label>"],"custom":"<可选>"}]}',
-  '6. 每个问题的 id 必须恰好出现一次；不确定时选最保守的那个选项，并在 custom 里写一句为什么。',
-].join('\n')
-
 /* ------------------------------------------------------------------ *
- * 配置与工具
+ * 兼容导出：公共函数已迁入 utils/，这里保留原有导出面
  * ------------------------------------------------------------------ */
 
-function clampNumber(value, min, max, fallback) {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.min(max, Math.max(min, parsed))
+export {
+  DEFAULTS,
+  buildStagePrompt,
+  formatDecisionMessage,
+  needsDecision,
+  allIdle,
+  busyAgentsInProject,
+  chainAliveByAgents,
+  chainCoversCurrentWork,
+  sameProjectIdentity,
+  manualVerdict,
+  questionsForModel,
+  resolveConfig,
+  subagentActivationSpec,
+  stageTitle,
+  resultText,
 }
-
-function nonEmptyString(value, fallback) {
-  return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback
-}
-
-/** 校验并合并默认配置（导出便于单测）。 */
-export function resolveConfig(config = {}) {
-  const merged = { ...DEFAULTS, ...(config && typeof config === 'object' ? config : {}) }
-  const persona = { ...DEFAULTS.persona, ...(merged.persona && typeof merged.persona === 'object' ? merged.persona : {}) }
-  const subagent = { ...DEFAULTS.subagent, ...(merged.subagent && typeof merged.subagent === 'object' ? merged.subagent : {}) }
-  const stages = Array.isArray(merged.stages) && merged.stages.length > 0 ? merged.stages : DEFAULTS.stages
-  return {
-    enabled: merged.enabled !== false,
-    executor: merged.executor === 'session' ? 'session' : 'subagent',
-    dryRun: merged.dryRun === true,
-    idleMs: Math.round(clampNumber(merged.idleMs, 30000, 2 * 60 * 60 * 1000, DEFAULTS.idleMs)),
-    requireToolCall: merged.requireToolCall !== false,
-    maxChainAgeMs: Math.round(clampNumber(merged.maxChainAgeMs, 60000, 7 * 24 * 3600 * 1000, DEFAULTS.maxChainAgeMs)),
-    gitTimeoutMs: Math.round(clampNumber(merged.gitTimeoutMs, 1000, 60000, DEFAULTS.gitTimeoutMs)),
-    stages: stages
-      .filter((stage) => stage && typeof stage === 'object' && typeof stage.prompt === 'string' && stage.prompt.trim() !== '')
-      .map((stage, index) => ({
-        id: nonEmptyString(stage.id, `stage-${index + 1}`),
-        titlePrefix: nonEmptyString(stage.titlePrefix, `收尾${index + 2}`),
-        prompt: stage.prompt.trim(),
-      })),
-    subagent: {
-      provider: nonEmptyString(subagent.provider, 'spawn'),
-      agentOptions: subagent.agentOptions !== null && typeof subagent.agentOptions === 'object' ? subagent.agentOptions : null,
-      decideKeywords: Array.isArray(subagent.decideKeywords) && subagent.decideKeywords.length > 0
-        ? subagent.decideKeywords.map(String)
-        : DEFAULTS.subagent.decideKeywords,
-      decideMaxWaitMs: Math.round(clampNumber(subagent.decideMaxWaitMs, 60000, 3600000, DEFAULTS.subagent.decideMaxWaitMs)),
-    },
-    persona: {
-      file: nonEmptyString(persona.file, DEFAULTS.persona.file),
-      maxContextBytes: Math.round(clampNumber(persona.maxContextBytes, 4096, 262144, DEFAULTS.persona.maxContextBytes)),
-      maxOutputTokens: Math.round(clampNumber(persona.maxOutputTokens, 128, 4096, DEFAULTS.persona.maxOutputTokens)),
-      timeoutMs: Math.round(clampNumber(persona.timeoutMs, 10000, 600000, DEFAULTS.persona.timeoutMs)),
-      retries: Math.round(clampNumber(persona.retries, 0, 3, DEFAULTS.persona.retries)),
-    },
-    logFile: nonEmptyString(merged.logFile, DEFAULTS.logFile),
-    decisionsFile: nonEmptyString(merged.decisionsFile, DEFAULTS.decisionsFile),
-  }
-}
-
-function describeError(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * 组装 subagents.startActivation 的入参。
- *
- * 宿主契约：SubagentActivationSpec 直接 extends SubagentStartRequest，
- * prompt / parent / cwd / maxDepth / agentPreset / agentOptions 都必须在顶层。
- * 早先把整包塞进 request 字段，宿主读 spec.parent.id 时 parent 是 undefined，
- * 于是每次启动子代理都抛「Cannot read properties of undefined (reading 'id')」。
- */
-export function subagentActivationSpec({ provider, label, request, signal }) {
-  return {
-    provider,
-    label,
-    ...request,
-    signal,
-    delivery: 'caller',
-  }
-}
-
-/**
- * 已结束的收尾链是否已经覆盖当前这一轮工作：自这条链启动以来，
- * 本项目再没有出现新的工具调用。
- *
- * 用来堵住「完成后删掉旧链 → 静默计时器到点 → 同一轮再收尾一次」的循环：
- * 会话的「本轮干过活」标志和最近回合结束原因都是整轮有效的，链一删，
- * 它们仍然为真，同一轮就会被反复收尾。
- *
- * 用「最后一次工作活动的时间」判定，而不是进程内递增序号：时间在
- * DSH 重启后仍然可比，序号会从 0 重新数，旧链会把重启后的新消息误拦掉。
- *
- * @param {{status?: string, workAt?: number}} chain
- * @param {number} currentWorkAt 本项目最后一次工具调用的时间
- */
-export function chainCoversCurrentWork(chain, currentWorkAt) {
-  if (chain === null || typeof chain !== 'object') return false
-  if (chain.status === 'running') return true
-  const at = Number(chain.workAt ?? 0)
-  if (!Number.isFinite(at)) return false
-  return Number(currentWorkAt) <= at
-}
-
-function guardHome() {
-  return process.env.DSH_PROFILE_DIR ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
-}
-
-function stateFile() {
-  return path.join(guardHome(), 'finish-line.state.json')
-}
-
-/* ------------------------------------------------------------------ *
- * 提示词与标题（导出便于单测）
- * ------------------------------------------------------------------ */
-
-/** 收尾会话标题：「收尾② 组件化整理 ← 原标题」，80 字节内。 */
-export function stageTitle(stage, rootTitle) {
-  const base = (rootTitle ?? '').trim() || '未命名会话'
-  const head = `${stage.titlePrefix} ← `
-  const budget = 80
-  const headBytes = Buffer.byteLength(head, 'utf8')
-  const room = Math.max(4, budget - headBytes)
-  let tail = base
-  while (Buffer.byteLength(tail, 'utf8') > room && tail.length > 0) tail = tail.slice(0, -1)
-  return `${head}${tail}`
-}
-
-/**
- * 首条提示就只是那一步的原话，一个字都不多：上下文/人格/协议一律不预置。
- * 人格介入不靠告诉子代理任何协议，靠插件对汇报的信号检测自动触发。
- */
-export function buildStagePrompt(stage) {
-  return stage.prompt
-}
-
-/**
- * 把一次人格代答格式化成会话里肉眼可读的消息：问题、全部选项、人格选择。
- * 这条消息会以 user/message 追加进收尾会话，用户随时能看到、复盘。
- * @param {Array} questions 宿主给的原始问题（含 options）
- * @param {Array} answers 人格给出的答案（{id, selected, custom?}）
- */
-export function formatDecisionMessage(questions, answers) {
-  const lines = ['【人格代答】收尾会话的提问已由蒸馏人格替你决定：']
-  for (const question of questions) {
-    const answer = answers.find((item) => item && item.id === question.id)
-    lines.push('')
-    const head = question.header !== undefined && question.header !== '' ? `${question.header} — ` : ''
-    lines.push(`问题：${head}${question.question ?? ''}`)
-    if (Array.isArray(question.options) && question.options.length > 0) {
-      lines.push('选项：')
-      for (const option of question.options) {
-        const desc = option.description !== undefined && option.description !== '' ? `：${option.description}` : ''
-        lines.push(`- ${option.label}${desc}`)
-      }
-    }
-    let chosen = '（无记录）'
-    if (answer !== undefined) {
-      chosen = answer.custom !== undefined && answer.selected.length === 0
-        ? answer.custom
-        : answer.selected.join(' / ')
-    }
-    lines.push(`人格选择：${chosen}`)
-  }
-  return lines.join('\n')
-}
-
-/** 把问题裁剪成给模型看的形状（不出卖宿主内部对象）。 */
-export function questionsForModel(questions) {
-  return questions.map((question) => ({
-    id: question.id,
-    header: question.header,
-    question: question.question,
-    detail: question.detail,
-    multiSelect: question.multiSelect === true,
-    options: (question.options ?? []).map((option) => ({
-      label: option.label,
-      description: option.description,
-    })),
-  }))
-}
-
-/**
- * 校验模型给出的答案：每个问题恰好一条、选项 label 必须来自问题本身。
- * @throws 校验失败时抛错，调用方降级给真人。
- */
-export function validateAnswers(raw, questions) {
-  if (raw === null || typeof raw !== 'object' || !Array.isArray(raw.answers)) throw new Error('答案不是 {answers:[...]}')
-  const out = []
-  for (const question of questions) {
-    const item = raw.answers.find((entry) => entry && entry.id === question.id)
-    if (item === undefined) throw new Error(`问题 ${question.id} 没有答案`)
-    const options = question.options ?? []
-    const rawSelected = Array.isArray(item.selected) ? item.selected : []
-    const selected = rawSelected.filter((label) => typeof label === 'string' && options.some((option) => option.label === label))
-    const custom = typeof item.custom === 'string' && item.custom.trim() !== '' ? item.custom.trim() : undefined
-    if (options.length === 0) {
-      if (custom === undefined) throw new Error(`问题 ${question.id} 没有选项，需要 custom 文本`)
-      out.push({ id: question.id, selected: [], custom })
-      continue
-    }
-    if (question.multiSelect) {
-      if (selected.length === 0 && custom === undefined) throw new Error(`问题 ${question.id} 是多选，但没选任何项`)
-      out.push({ id: question.id, selected, ...(custom === undefined ? {} : { custom }) })
-      continue
-    }
-    if (custom !== undefined) {
-      out.push({ id: question.id, selected: [], custom })
-      continue
-    }
-    if (selected.length !== 1) throw new Error(`问题 ${question.id} 是单选，需要恰好一个选项`)
-    out.push({ id: question.id, selected })
-  }
-  return { answers: out }
-}
-
-/** 从模型输出里抠出 JSON（容忍 ```json 包裹与前后废话）。 */
-export function parseAnswerJson(text) {
-  const trimmed = (text ?? '').trim()
-  if (trimmed === '') throw new Error('模型没有输出')
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = fenced ? fenced[1].trim() : trimmed
-  const start = candidate.indexOf('{')
-  const end = candidate.lastIndexOf('}')
-  if (start < 0 || end <= start) throw new Error('模型输出里没有 JSON 对象')
-  return JSON.parse(candidate.slice(start, end + 1))
-}
-
-/** 子代理汇报里出现「定不了」的信号，才请人格出场。 */
-export function needsDecision(text, keywords) {
-  if (typeof text !== 'string' || text === '') return false
-  return keywords.some((keyword) => typeof keyword === 'string' && keyword !== '' && text.includes(keyword))
-}
-
-/**
- * 这些 agent 是否都空闲（不在跑 turn、无排队输入）。
- *
- * **必须把自己也算进去**：2026-11-28 session-f3348634 就是触发会话自己还在
- * 干活（turn 1 跑了 40 分钟），旧的「排除自己」逻辑把它当空闲放行，收尾链
- * 在它干到一半时就启动了。现在用 20 分钟静默计时，触发时 status 早已稳定，
- * 不需要再为「turn/end 后 status 短暂滞后」让路。
- * @param {Array} agents 本项目内的 agent 列表（含触发会话自己）
- */
-export function allIdle(agents) {
-  return agents.every((agent) => agent === undefined
-    || (agent.status !== 'running'
-      && (Array.isArray(agent.inbox?.nextTurn) ? agent.inbox.nextTurn.length : 0) === 0
-      && (Array.isArray(agent.inbox?.nextStep) ? agent.inbox.nextStep.length : 0) === 0))
-}
-
-/**
- * 用户主动触发（`/finish`、HTTP）的判定：只认两件事——
- *   1. 收尾链是否正在运行（在跑就提示等待，不重复启动）；
- *   2. 工作区有没有未提交改动（有就允许触发）。
- * 不看「本轮有没有工具调用」「有没有 completed 回合」「别的会话是否在跑」：
- * 用户主动点，就按他的意图办，他自己负责时机。
- * @param {{chainStage?: string, repo?: boolean, dirty?: boolean, changed?: number}} state
- */
-export function manualVerdict(state) {
-  if (state.chainStage !== undefined) {
-    return { ok: false, running: true, text: `${state.chainStage} 正在运行，等它结束即可（不用再点）。` }
-  }
-  if (state.repo === false) {
-    return { ok: false, text: '当前目录不是 Git 仓库，没有可收尾的改动。' }
-  }
-  if (state.dirty !== true) {
-    return { ok: false, text: '工作区没有未提交改动，不需要收尾。' }
-  }
-  return { ok: true, text: `工作区有 ${state.changed ?? 0} 项未提交改动，已启动收尾：组件化整理 → 批判提交。` }
-}
-
-/**
- * 链是否真的活着：名下任一会话的 agent 在 running，或它刚更新过（过渡宽限）。
- *
- * 2026-11-30 那条 software-factory 链：子代理第一回合就 blocked，
- * activation.result 不再返回，链状态却一直停在 running，两小时后还冒充
- * 「组件化整理 正在运行」。这里以「有没有 agent 真在跑」为准。
- * @param {Array} agents 链名下会话的 live agent（可能含 undefined）
- * @param {number} updatedAt 链最后更新时间
- * @param {number} now 当前时间
- * @param {number} graceMs 步骤切换/刚 spawn 的宽限
- */
-export function chainAliveByAgents(agents, updatedAt, now = Date.now(), graceMs = 0) {
-  if (agents.some((agent) => agent !== undefined && agent.status === 'running')) return true
-  return now - updatedAt < graceMs
-}
-
-/** 两个路径是否同一项目（相同或互为父子目录）。 */
-export function sameRepo(a, b) {
-  if (a === b) return true
-  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false
-  return a.startsWith(b + '/') || b.startsWith(a + '/')
-}
-
-/**
- * 判断两个会话是否同一项目。只信两样：workspaceId（两边都有才比）、
- * `session.header.cwd`（两边都非空才比，且要精确相等）。
- *
- * 绝不拿 workingDirectory.get() 的 defaultDirectory 兜底当项目身份——那会把
- * 刚建、还没有 header.cwd 的新会话错算进「上次用过的目录」项目里，
- * 从而被别的项目的收尾链误拦（2026-12-03 的事故）。不确定时按「不同项目」
- * 处理：宁可放行，也不误拦别人的项目。
- * @param {{workspaceId?: string, cwd?: string}} a
- * @param {{workspaceId?: string, cwd?: string}} b
- */
-export function sameProjectIdentity(a, b) {
-  if (a === undefined || b === undefined) return false
-  if (a.workspaceId !== undefined && b.workspaceId !== undefined) return a.workspaceId === b.workspaceId
-  const ac = typeof a.cwd === 'string' ? a.cwd : ''
-  const bc = typeof b.cwd === 'string' ? b.cwd : ''
-  if (ac !== '' && bc !== '') return ac === bc
-  return false
-}
-
-/**
- * 从「活着的 agent 快照」里挑出本项目内、除自己以外、正在运行的。
- * 每条形如 { id, status, workspaceId, cwd }。
- *
- * 2026-12-01：c2fde946 的链已 failed、子代理 aa7e0d51 却仍在跑，只用链状态
- * 判断会漏掉它，结果和另一个会话（ff66b29f）的子代理抢同一个仓库。必须按
- * 「真实活着的 agent」判，不能按链状态判。
- */
-export function busyAgentsInProject(list, target = {}) {
-  return list.filter((item) => item !== undefined
-    && item.status === 'running'
-    && item.id !== target.id
-    && sameProjectIdentity(item, target))
-}
-
-/** 从子代理结果里取纯文本（写日志用）。 */
-export function resultText(result) {
-  try {
-    const blocks = Array.isArray(result?.output) ? result.output : []
-    const text = blocks
-      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-      .map((block) => block.text)
-      .join('\n')
-      .trim()
-    if (text !== '') return text
-  } catch {
-    // 往下走
-  }
-  return ''
-}
+export { parseAnswerJson, validateAnswers } from './utils/questions.js'
+export { sameRepo } from './utils/session.js'
 
 /* ------------------------------------------------------------------ *
  * 插件入口
@@ -524,87 +148,23 @@ export function apply(ctx, config = {}) {
    * 用时间而不是进程内序号，是为了 DSH 重启后仍能正确区分「同一轮」与「新一轮」。
    */
   const projectLastWorkAt = new Map()
-  let personaCache
 
-  /* ---------------- 日志与状态 ---------------- */
+  /* ---------------- 组件装配 ---------------- */
 
-  function log(message) {
-    const line = `[${new Date().toISOString()}] ${message}`
-    try {
-      fs.mkdirSync(path.dirname(cfg.logFile), { recursive: true })
-      fs.appendFileSync(cfg.logFile, `${line}\n`, 'utf8')
-    } catch {
-      // 日志失败不影响主流程
-    }
-    if (cfg.dryRun) console.log(`[finish-line] ${message}`)
-  }
+  const log = createLogger({ file: cfg.logFile, dryRun: cfg.dryRun })
+  const recordDecision = createDecisionLedger({ file: cfg.decisionsFile, log })
+  const stateStore = createStateStore({ file: stateFile(), chains, stageSessions, log })
+  const loadState = stateStore.load
+  const persist = stateStore.persist
+  const persona = createPersonaClient({ ctx, cfg, log, sourceKind: SOURCE_KIND })
+  const gitClient = createGit({ timeoutMs: cfg.gitTimeoutMs })
 
-  /**
-   * 决策台账：把人格代答/拍板的完整上下文落盘，供事后复盘。
-   * 一条 JSONL = 一次决策；写失败只记日志，绝不影响收尾主流程。
-   * @param {object} entry 决策记录（kind / questions / answers / decision …）
-   */
-  function recordDecision(entry) {
-    const row = { at: new Date().toISOString(), ...entry }
-    try {
-      fs.mkdirSync(path.dirname(cfg.decisionsFile), { recursive: true })
-      fs.appendFileSync(cfg.decisionsFile, `${JSON.stringify(row)}\n`, 'utf8')
-    } catch (error) {
-      log(`写决策台账失败（不影响收尾）：${describeError(error)}`)
-    }
-  }
-
-  function normalizeChain(raw) {
-    return {
-      rootId: String(raw.rootId ?? ''),
-      cwd: String(raw.cwd ?? ''),
-      workspaceId: typeof raw.workspaceId === 'string' ? raw.workspaceId : undefined,
-      rootTitle: String(raw.rootTitle ?? ''),
-      stageIndex: Number.isFinite(Number(raw.stageIndex)) ? Number(raw.stageIndex) : 0,
-      currentSessionId: String(raw.currentSessionId ?? ''),
-      sessions: Array.isArray(raw.sessions) ? raw.sessions.map(String) : [],
-      status: raw.status === 'done' || raw.status === 'failed' ? raw.status : 'running',
-      startedAt: Number.isFinite(Number(raw.startedAt)) ? Number(raw.startedAt) : 0,
-      updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0,
-      workAt: Number.isFinite(Number(raw.workAt)) ? Number(raw.workAt) : 0,
-    }
-  }
-
-  function loadState() {
-    let parsed
-    try {
-      parsed = JSON.parse(fs.readFileSync(stateFile(), 'utf8'))
-    } catch (error) {
-      if (error && typeof error === 'object' && error.code === 'ENOENT') return
-      log(`读取状态失败（忽略并重建）：${describeError(error)}`)
-      return
-    }
-    const rows = parsed && typeof parsed === 'object' ? parsed.chains : undefined
-    if (rows === null || typeof rows !== 'object') return
-    const now = Date.now()
-    for (const [rootId, raw] of Object.entries(rows)) {
-      const chain = normalizeChain({ ...(raw ?? {}), rootId })
-      if (chain.rootId === '' || now - chain.updatedAt > STATE_RETENTION_MS) continue
-      chains.set(chain.rootId, chain)
-      for (const sessionId of chain.sessions) if (sessionId !== '') stageSessions.set(sessionId, chain.rootId)
-    }
-  }
-
-  function persist() {
-    const now = Date.now()
-    const rows = [...chains.values()]
-      .filter((chain) => now - chain.updatedAt <= STATE_RETENTION_MS)
-      .sort((left, right) => right.updatedAt - left.updatedAt)
-      .slice(0, STATE_MAX_CHAINS)
-    try {
-      const file = stateFile()
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      const temp = `${file}.${process.pid}.tmp`
-      fs.writeFileSync(temp, `${JSON.stringify({ version: 1, chains: Object.fromEntries(rows.map((chain) => [chain.rootId, chain])) }, null, 2)}\n`, 'utf8')
-      fs.renameSync(temp, file)
-    } catch (error) {
-      log(`写状态失败：${describeError(error)}`)
-    }
+  /** 链状态落盘并记一行日志（done / failed 的收口统一走这里）。 */
+  function settleChain(chain, status, message) {
+    chain.status = status
+    chain.updatedAt = Date.now()
+    persist()
+    log(message)
   }
 
   /* ---------------- 宿主服务 ---------------- */
@@ -632,24 +192,23 @@ export function apply(ctx, config = {}) {
     return undefined
   }
 
-  function selectedPreset(session) {
+  /** 读会话投影里的字符串值；读不到返回 undefined。 */
+  function sessionProjection(session, key) {
     try {
-      const selected = ctx.get('sessionProjections')?.stateOf(session, 'agentPreset')
-      if (typeof selected === 'string' && selected !== '') return selected
+      const value = ctx.get('sessionProjections')?.stateOf(session, key)
+      if (typeof value === 'string' && value !== '') return value
     } catch {
-      // 退回 header
+      // 没有投影服务或读失败时退回调用方的兜底
     }
-    return session.header.agentPreset
+    return undefined
+  }
+
+  function selectedPreset(session) {
+    return sessionProjection(session, 'agentPreset') ?? session.header.agentPreset
   }
 
   function sessionTitle(session) {
-    try {
-      const title = ctx.get('sessionProjections')?.stateOf(session, 'title')
-      if (typeof title === 'string' && title !== '') return title
-    } catch {
-      // 退回空标题
-    }
-    return ''
+    return sessionProjection(session, 'title') ?? ''
   }
 
   /**
@@ -659,20 +218,7 @@ export function apply(ctx, config = {}) {
    * 再产生下一次 turn/end，于是永远不再评估。
    */
   function inboxIdle(session) {
-    const agent = liveAgent(session.id)
-    if (agent === undefined) return true
-    const nextTurn = Array.isArray(agent.inbox?.nextTurn) ? agent.inbox.nextTurn.length : 0
-    const nextStep = Array.isArray(agent.inbox?.nextStep) ? agent.inbox.nextStep.length : 0
-    return nextTurn === 0 && nextStep === 0
-  }
-
-  /** 一个 agent 是否彻底空闲：不在跑 turn（含等审批/等回答），也没有排队输入。 */
-  function agentIdle(agent) {
-    if (agent === undefined) return true
-    if (agent.status === 'running') return false
-    const nextTurn = Array.isArray(agent.inbox?.nextTurn) ? agent.inbox.nextTurn.length : 0
-    const nextStep = Array.isArray(agent.inbox?.nextStep) ? agent.inbox.nextStep.length : 0
-    return nextTurn === 0 && nextStep === 0
+    return isInboxEmpty(liveAgent(session.id))
   }
 
   /** 所有顶层会话（root agents）。 */
@@ -750,10 +296,11 @@ export function apply(ctx, config = {}) {
       if (!sameProjectIdentity({ workspaceId: chain.workspaceId, cwd: chain.cwd }, selfId)) continue
       const expired = now - chain.startedAt > cfg.maxChainAgeMs
       if (expired || !chainAlive(chain)) {
-        chain.status = 'failed'
-        chain.updatedAt = now
-        persist()
-        log(`收尾链 ${chain.rootId} 已无子代理在跑${expired ? '且超过最长存活' : ''}，标记为 failed，允许重新触发`)
+        settleChain(
+          chain,
+          'failed',
+          `收尾链 ${chain.rootId} 已无子代理在跑${expired ? '且超过最长存活' : ''}，标记为 failed，允许重新触发`
+        )
         continue
       }
       return chain
@@ -807,47 +354,11 @@ export function apply(ctx, config = {}) {
 
   function hasToolCall(session) {
     if (toolCalled.get(session.id) === true) return true
-    try {
-      const events = Array.isArray(session.events) ? session.events : []
-      for (let index = events.length - 1; index >= 0 && index >= events.length - 300; index -= 1) {
-        if (events[index]?.type === 'tool/call') {
-          toolCalled.set(session.id, true)
-          return true
-        }
-      }
-    } catch {
-      // 读不到就从没有算
+    if (sessionHasToolCall(session)) {
+      toolCalled.set(session.id, true)
+      return true
     }
     return false
-  }
-
-  /* ---------------- git ---------------- */
-
-  function runGit(cwd, args) {
-    return new Promise((resolve) => {
-      execFile('git', ['-C', cwd, ...args], { timeout: cfg.gitTimeoutMs, maxBuffer: 1 << 20 }, (error, stdout) => {
-        resolve(error ? null : stdout)
-      })
-    })
-  }
-
-  async function gitInfo(cwd) {
-    if (typeof cwd !== 'string' || cwd === '') return { repo: false, dirty: false }
-    const inside = await runGit(cwd, ['rev-parse', '--is-inside-work-tree'])
-    if (inside === null || inside.trim() !== 'true') return { repo: false, dirty: false }
-    const [status, branch, stat] = await Promise.all([
-      runGit(cwd, ['status', '--porcelain=v1']),
-      runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      runGit(cwd, ['diff', '--stat', 'HEAD']),
-    ])
-    const porcelain = (status ?? '').trim()
-    return {
-      repo: true,
-      dirty: porcelain !== '',
-      status: porcelain,
-      branch: (branch ?? '').trim(),
-      stat: (stat ?? '').trim(),
-    }
   }
 
   /* ---------------- 链 ---------------- */
@@ -968,7 +479,7 @@ export function apply(ctx, config = {}) {
 
     // 本项目其它会话必须都空闲（含触发会话自己）。
     if (!allProjectIdle(session)) {
-      const busy = projectAgents(session).filter((agent) => !agentIdle(agent)).length
+      const busy = projectAgents(session).filter((agent) => !isAgentIdle(agent)).length
       return { ok: false, busy: true, text: `本项目还有 ${busy} 个会话在跑或排队（含当前会话），等它们结束再来。` }
     }
 
@@ -992,10 +503,10 @@ export function apply(ctx, config = {}) {
     try {
       const cwd = identityCwd(session)
       if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不启动收尾。' }
-      const git = await gitInfo(cwd)
+      const git = await gitClient.info(cwd)
       if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
       if (!git.dirty) return { ok: false, text: `工作区干净（${cwd}），没有未提交改动。` }
-      const changed = git.status.split('\n').length
+      const changed = countStatusEntries(git.status)
       if (cfg.dryRun) return { ok: false, text: `[dry-run] 有 ${changed} 项改动，本该启动收尾。` }
 
       if (previous !== undefined) {
@@ -1034,10 +545,8 @@ export function apply(ctx, config = {}) {
     try {
       const cwd = identityCwd(session)
       if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不触发。' }
-      const git = await gitInfo(cwd)
-      const changed = typeof git.status === 'string'
-        ? git.status.split('\n').filter((line) => line.trim() !== '').length
-        : 0
+      const git = await gitClient.info(cwd)
+      const changed = countStatusEntries(git.status)
       const verdict = manualVerdict({ repo: git.repo, dirty: git.dirty === true, changed })
       if (!verdict.ok) {
         log(`手动触发未启动：${verdict.text}`)
@@ -1087,20 +596,17 @@ export function apply(ctx, config = {}) {
     }
     chains.set(root.id, chain)
     persist()
-    log(`启动收尾链 root=${root.id} cwd=${cwd} 改动=${git.status.split('\n').length}项 执行器=${cfg.executor}`)
+    log(`启动收尾链 root=${root.id} cwd=${cwd} 改动=${countStatusEntries(git.status)}项 执行器=${cfg.executor}`)
     if (cfg.executor === 'subagent') {
       void runSubagentChain(chain).catch((error) => {
-        chain.status = 'failed'
-        chain.updatedAt = Date.now()
-        persist()
-        log(`子代理收尾链失败：${describeError(error)}`)
+        settleChain(chain, 'failed', `子代理收尾链失败：${describeError(error)}`)
       })
       return
     }
     await createStageSession(chain)
   }
 
-  /* ---------------- 执行器 A：子代理（默认） ---------------- */
+  /* ---------------- 执行器 A：子代理（可选） ---------------- */
 
   async function runSubagentChain(chain) {
     const subagents = ctx.get('subagents')
@@ -1145,10 +651,7 @@ export function apply(ctx, config = {}) {
       log(`收尾第 ${stageIndex + 1} 步结束 stopReason=${String(result.stopReason)} 输出=${summary === '' ? '（空）' : summary.slice(0, 4000)}`)
       if (result.diagnostic !== undefined) log(`收尾第 ${stageIndex + 1} 步诊断：${String(result.diagnostic)}`)
       if (result.stopReason !== 'completed') {
-        chain.status = 'failed'
-        chain.updatedAt = Date.now()
-        persist()
-        log(`收尾链 ${chain.rootId} 在第 ${stageIndex + 1} 步停止（${String(result.stopReason)}）`)
+        settleChain(chain, 'failed', `收尾链 ${chain.rootId} 在第 ${stageIndex + 1} 步停止（${String(result.stopReason)}）`)
         return
       }
 
@@ -1160,10 +663,11 @@ export function apply(ctx, config = {}) {
           const resumed = await decideAndContinue(chain, activation.childId, stage, summary, abort.signal)
           if (resumed !== '') log(`收尾第 ${stageIndex + 1} 步（人格拍板后）输出=${resumed.slice(0, 4000)}`)
         } catch (error) {
-          chain.status = 'failed'
-          chain.updatedAt = Date.now()
-          persist()
-          log(`人格拍板失败，收尾链 ${chain.rootId} 在第 ${stageIndex + 1} 步停下（不作假成功）。卡点原文：${summary.slice(0, 2000)}；原因：${describeError(error)}`)
+          settleChain(
+            chain,
+            'failed',
+            `人格拍板失败，收尾链 ${chain.rootId} 在第 ${stageIndex + 1} 步停下（不作假成功）。卡点原文：${summary.slice(0, 2000)}；原因：${describeError(error)}`
+          )
           return
         }
       }
@@ -1172,10 +676,7 @@ export function apply(ctx, config = {}) {
       persist()
     }
     aborts.delete(chain.rootId)
-    chain.status = 'done'
-    chain.updatedAt = Date.now()
-    persist()
-    log(`收尾链 ${chain.rootId} 全部完成（${chain.sessions.length} 个子代理）`)
+    settleChain(chain, 'done', `收尾链 ${chain.rootId} 全部完成（${chain.sessions.length} 个子代理）`)
   }
 
   /** 把人格的决定发回同一个子代理，等它这一轮跑完。 */
@@ -1184,7 +685,7 @@ export function apply(ctx, config = {}) {
     const parent = liveAgent(chain.rootId)
     if (subagents === undefined || parent === undefined) throw new Error('父会话或 subagents 不可用')
     const session = sessionsService()?.get(childId) ?? sessionsService()?.get(chain.rootId)
-    const decision = await personaDecide(stage, summary, session)
+    const decision = await persona.decide(stage, summary, session)
     if (decision === '') throw new Error('人格没有给出决定')
     // 台账：子代理卡在哪里、人格拍了什么板，供事后复盘。
     recordDecision({
@@ -1228,49 +729,7 @@ export function apply(ctx, config = {}) {
     })
   }
 
-  function lastAssistantText(session) {
-    try {
-      const events = Array.isArray(session.events) ? session.events : []
-      for (let index = events.length - 1; index >= 0 && index >= events.length - 60; index -= 1) {
-        if (events[index]?.type !== 'assistant/message') continue
-        const blocks = events[index].data?.message?.content
-        if (!Array.isArray(blocks)) continue
-        const text = blocks
-          .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-          .map((block) => block.text)
-          .join('\n')
-          .trim()
-        if (text !== '') return text
-      }
-    } catch {
-      // 读不到就算空
-    }
-    return ''
-  }
-
-  async function personaDecide(stage, summary, session) {
-    const system = [
-      readPersona(),
-      '',
-      '用户此刻不在场。你要替他把这个卡住的地方定下来：',
-      '直接给可执行的决定，1-3 句；不要解释你的人格、不要 JSON、不要复述问题。',
-    ].join('\n')
-    const userText = `收尾步骤：${stage.id}\n子代理说自己卡住了，它的汇报：\n${summary.slice(0, 4000)}\n\n请给出一句可以执行的决定。`
-    let lastError
-    for (let attempt = 0; attempt <= cfg.persona.retries; attempt += 1) {
-      try {
-        const text = (await streamPersonaLlm(system, userText, session)).trim()
-        if (text !== '') return text
-        throw new Error('人格输出为空')
-      } catch (error) {
-        lastError = error
-        log(`人格拍板第 ${attempt + 1} 次失败：${describeError(error)}`)
-      }
-    }
-    throw lastError ?? new Error('人格拍板失败')
-  }
-
-  /* ---------------- 执行器 B：新会话（可见，可代答） ---------------- */
+  /* ---------------- 执行器 B：新会话（默认，可见，可代答） ---------------- */
 
   async function createStageSession(chain) {
     const controller = ctx.get('sessionController')
@@ -1312,10 +771,11 @@ export function apply(ctx, config = {}) {
         content: [{ type: 'text', text }],
       }, abort.signal)
     } catch (error) {
-      chain.status = 'failed'
-      chain.updatedAt = Date.now()
-      persist()
-      log(`第 ${chain.stageIndex + 1} 步提示发送失败（${created.sessionId}）：${describeError(error)}`)
+      settleChain(
+        chain,
+        'failed',
+        `第 ${chain.stageIndex + 1} 步提示发送失败（${created.sessionId}）：${describeError(error)}`
+      )
       return
     }
     log(`收尾第 ${chain.stageIndex + 1} 步已在新会话 ${created.sessionId} 开始（${stage.id}）`)
@@ -1326,10 +786,7 @@ export function apply(ctx, config = {}) {
     if (chain === undefined || chain.status !== 'running') return
     if (chain.currentSessionId !== stageSession.id) return
     if (Date.now() - chain.startedAt > cfg.maxChainAgeMs) {
-      chain.status = 'failed'
-      chain.updatedAt = Date.now()
-      persist()
-      log(`收尾链 ${rootId} 超时放弃`)
+      settleChain(chain, 'failed', `收尾链 ${rootId} 超时放弃`)
       return
     }
     if (!inboxIdle(stageSession)) {
@@ -1337,10 +794,7 @@ export function apply(ctx, config = {}) {
       return
     }
     if (chain.stageIndex >= cfg.stages.length - 1) {
-      chain.status = 'done'
-      chain.updatedAt = Date.now()
-      persist()
-      log(`收尾链 ${rootId} 全部完成（${chain.sessions.length} 个新会话）`)
+      settleChain(chain, 'done', `收尾链 ${rootId} 全部完成（${chain.sessions.length} 个新会话）`)
       return
     }
     chain.stageIndex += 1
@@ -1350,144 +804,8 @@ export function apply(ctx, config = {}) {
     try {
       await createStageSession(chain)
     } catch (error) {
-      chain.status = 'failed'
-      chain.updatedAt = Date.now()
-      persist()
-      log(`收尾链 ${rootId} 第 ${chain.stageIndex + 1} 步开场失败：${describeError(error)}`)
+      settleChain(chain, 'failed', `收尾链 ${rootId} 第 ${chain.stageIndex + 1} 步开场失败：${describeError(error)}`)
     }
-  }
-
-  /* ---------------- 人格（蒸馏产物，随仓库存在） ---------------- */
-
-  function readPersona() {
-    if (personaCache !== undefined) return personaCache
-    let text = ''
-    try {
-      text = fs.readFileSync(cfg.persona.file, 'utf8').trim()
-    } catch (error) {
-      throw new Error(`人格文件缺失/不可读（${cfg.persona.file}）：${describeError(error)}。本插件的人格随仓库分发，丢了这个文件等于安装损坏`)
-    }
-    if (text === '') throw new Error(`人格文件是空的：${cfg.persona.file}`)
-    personaCache = text
-    return personaCache
-  }
-
-  /** 会话最近若干条消息的文本摘要，按字节预算截断。 */
-  function sessionDigest(session, maxBytes) {
-    const lines = []
-    try {
-      const events = Array.isArray(session.events) ? session.events : []
-      for (let index = events.length - 1; index >= 0 && index >= events.length - 200; index -= 1) {
-        const event = events[index]
-        if (event?.type !== 'user/message' && event?.type !== 'assistant/message') continue
-        const blocks = event.data?.message?.content
-        if (!Array.isArray(blocks)) continue
-        const text = blocks
-          .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-          .map((block) => block.text)
-          .join('\n')
-          .trim()
-        if (text === '') continue
-        lines.unshift(`${event.type === 'user/message' ? '用户' : '助手'}：${text.slice(0, 3000)}`)
-        if (Buffer.byteLength(lines.join('\n\n'), 'utf8') > maxBytes) break
-      }
-    } catch {
-      // 摘要失败不影响代答（模型还能靠问题本身选）
-    }
-    const joined = lines.join('\n\n')
-    if (Buffer.byteLength(joined, 'utf8') <= maxBytes) return joined
-    return joined.slice(-Math.floor(maxBytes / 2))
-  }
-
-  function buildUserMessage(text) {
-    return {
-      id: randomUUID(),
-      role: 'user',
-      content: [{ type: 'text', text }],
-      source: { kind: SOURCE_KIND },
-    }
-  }
-
-  /**
-   * 人格的推理路由：跟宿主 agentDefaultModel 的当前选择（GUI 里选的默认模型）。
-   * 不配置独立路由、不指向任何特定机器；换环境自动换路由。
-   */
-  function personaRoute() {
-    const defaultModel = ctx.get('agentDefaultModel')
-    if (defaultModel === undefined || typeof defaultModel.currentSelection !== 'function') {
-      throw new Error('缺少 agentDefaultModel 服务，人格拿不到当前模型路由')
-    }
-    const selection = defaultModel.currentSelection()
-    if (typeof selection?.provider !== 'string' || selection.provider === '' || typeof selection?.model !== 'string' || selection.model === '') {
-      throw new Error('agentDefaultModel 当前没有可用的 provider/model 选择')
-    }
-    return { provider: selection.provider, model: selection.model }
-  }
-
-  async function resolveReasoningEffort(llm, route) {
-    try {
-      await llm.resolveCallConfig({ provider: route.provider, model: route.model, reasoningEffort: 'off' })
-      return 'off'
-    } catch {
-      return undefined
-    }
-  }
-
-  async function callPersonaModel(questions, context, session) {
-    const system = `${readPersona()}\n${PERSONA_RULES}`
-    const payload = JSON.stringify({ questions, context: context === '' ? '（无摘要）' : context }, null, 2)
-    return streamPersonaLlm(system, payload, session)
-  }
-
-  async function streamPersonaLlm(system, userText, session) {
-    const llm = ctx.get('llm')
-    if (llm === undefined) throw new Error('缺少 llm 服务')
-    const route = personaRoute()
-    const effort = await resolveReasoningEffort(llm, route)
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error('persona timeout')), cfg.persona.timeoutMs)
-    try {
-      const options = {
-        provider: route.provider,
-        model: route.model,
-        messages: [buildUserMessage(userText)],
-        system,
-        maxTokens: cfg.persona.maxOutputTokens,
-        sessionId: session?.id ?? 'finish-line',
-        purpose: 'finish-line-persona',
-        signal: controller.signal,
-      }
-      if (effort !== undefined) options.reasoningEffort = effort
-      let text = ''
-      let finish
-      for await (const chunk of llm.stream(options)) {
-        if (!chunk || typeof chunk !== 'object') continue
-        if (chunk.type === 'text-delta') text += chunk.text
-        else if (chunk.type === 'finish') finish = chunk.reason
-      }
-      if (finish && finish.kind && finish.kind !== 'stop') {
-        throw new Error(`人格模型 finish=${finish.kind}${finish.failure?.message ? `: ${finish.failure.message}` : ''}`)
-      }
-      return text
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  async function personaAnswer(request, agent) {
-    const questions = questionsForModel(request.questions)
-    const context = sessionDigest(agent.session, cfg.persona.maxContextBytes)
-    let lastError
-    for (let attempt = 0; attempt <= cfg.persona.retries; attempt += 1) {
-      try {
-        const text = await callPersonaModel(questions, context, agent.session)
-        return validateAnswers(parseAnswerJson(text), request.questions)
-      } catch (error) {
-        lastError = error
-        log(`人格代答第 ${attempt + 1} 次失败：${describeError(error)}`)
-      }
-    }
-    throw lastError ?? new Error('人格代答失败')
   }
 
   /* ---------------- 事件接线 ---------------- */
@@ -1542,13 +860,13 @@ export function apply(ctx, config = {}) {
         return next()
       }
       const startedAt = Date.now()
-      const answer = await personaAnswer(request, agent)
+      const answer = await persona.answer(request, agent)
       log(`收尾会话 ${sessionId} 已由人格代答（${request.questions.length} 问，${Date.now() - startedAt}ms）`)
       // 让代答肉眼可见：把问题、全部选项、人格选择作为一条消息追加进收尾会话。
       // 用 surfaceOp: 'append' 进可见消息流；source 不是 user，不会触发 agent 多跑一轮。
       if (agent.session !== undefined) {
         try {
-          agent.session.append('user/message', buildUserMessage(formatDecisionMessage(request.questions, answer.answers)), { surfaceOp: 'append' })
+          agent.session.append('user/message', buildUserMessage(formatDecisionMessage(request.questions, answer.answers), SOURCE_KIND), { surfaceOp: 'append' })
         } catch (error) {
           log(`写会话内代答记录失败（不影响代答）：${describeError(error)}`)
         }
@@ -1563,27 +881,14 @@ export function apply(ctx, config = {}) {
         stageSessionId: sessionId,
         stageId: stage?.id,
         stageTitle: stage?.titlePrefix,
-        questions: request.questions.map((question) => ({
-          id: question.id,
-          header: question.header,
-          question: question.question,
-          detail: question.detail,
-          multiSelect: question.multiSelect === true,
-          options: (question.options ?? []).map((option) => ({
-            label: option.label,
-            description: option.description,
-          })),
-        })),
+        questions: questionsForModel(request.questions),
         answers: answer.answers,
       })
       // 日志里再写一行可读摘要，方便直接 tail。
       const readable = answer.answers
         .map((item) => {
           const question = request.questions.find((entry) => entry.id === item.id)
-          const chosen = item.custom !== undefined && item.selected.length === 0
-            ? item.custom
-            : item.selected.join(' / ')
-          return `${question?.header ?? item.id} → ${chosen}`
+          return `${question?.header ?? item.id} → ${answerDisplay(item)}`
         })
         .join('；')
       log(`人格代答明细：${readable}`)

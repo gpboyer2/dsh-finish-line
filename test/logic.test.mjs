@@ -59,8 +59,8 @@ test('人格不是开关：enabled/provider/model/decideOnStuck 谁传都进不�
 
 test('人格文件默认随插件仓库分发，不指向用户家目录的散落文件', () => {
   const cfg = resolveConfig({})
-  assert.ok(cfg.persona.file.endsWith(['persona', 'persona.md'].join('/')), `实际值：${cfg.persona.file}`)
-  assert.ok(cfg.persona.file.includes('dsh-finish-line'), `实际值：${cfg.persona.file}`)
+  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+  assert.equal(cfg.persona.file, path.join(repoRoot, 'persona', 'persona.md'))
 })
 
 test('决策台账默认落在 ~/.dsh，可被配置覆盖，记录人类可读', () => {
