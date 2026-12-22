@@ -9,7 +9,7 @@
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
 ![tests](https://img.shields.io/badge/tests-28-brightgreen?style=flat-square)
-![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
+![license](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
 
@@ -230,4 +230,4 @@ npm test        # node --test，28 条
 
 ## 许可证
 
-[MIT](LICENSE)
+MITNC-1.0（MIT + NO CLAUDE）—— 见 [LICENSE](LICENSE)。
