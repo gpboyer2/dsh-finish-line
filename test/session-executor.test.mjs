@@ -196,3 +196,45 @@ test('默认执行器 session：/finish 串行打开两个新会话，前一个�
     fs.rmSync(base, { recursive: true, force: true })
   }
 })
+
+test('dryRun：/finish 对两种执行器都只写判定，不建会话也不启子代理', async () => {
+  for (const executor of ['session', 'subagent']) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-dry-run-'))
+    const repo = path.join(base, 'repo')
+    const profile = path.join(base, 'profile')
+    const previousProfileDir = process.env.DSH_PROFILE_DIR
+    fs.mkdirSync(repo, { recursive: true })
+    fs.mkdirSync(profile, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: repo })
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n')
+    execFileSync('git', ['add', 'base.txt'], { cwd: repo })
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'init'], { cwd: repo })
+    fs.writeFileSync(path.join(repo, 'dirty.txt'), 'dirty\n')
+    process.env.DSH_PROFILE_DIR = profile
+
+    const host = fakeHost(repo)
+    const logFile = path.join(profile, 'finish-line.log')
+    try {
+      apply(host.ctx, {
+        executor,
+        dryRun: true,
+        logFile,
+        decisionsFile: path.join(profile, 'decisions.jsonl'),
+      })
+      const command = host.commands.get(FINISH_COMMAND)
+      const result = await command.handler({ agent: host.root.agent, rawInput: '' })
+      assert.equal(result.kind, 'error', `${executor} 下 dry-run 不应启动`)
+      assert.match(result.text, /^\[dry-run\]/)
+      assert.equal(host.requests.length, 0, `${executor} 下不应创建收尾会话`)
+      assert.equal(host.prompts.length, 0, `${executor} 下不应发提示`)
+      assert.equal(host.renames.length, 0, `${executor} 下不应命名收尾会话`)
+      assert.equal(host.subagentCalls.length, 0, `${executor} 下不应启动子代理`)
+      assert.match(fs.readFileSync(logFile, 'utf8'), /手动触发未启动：\[dry-run\]/)
+    } finally {
+      for (const cleanup of host.effects) cleanup()
+      if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
+      else process.env.DSH_PROFILE_DIR = previousProfileDir
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  }
+})

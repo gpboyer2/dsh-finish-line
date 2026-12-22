@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-27-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-28-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finished, it automatically runs two commands in series:
@@ -202,7 +202,7 @@ locale/zh.json          Chinese name and one-line description for the plugin mar
 locale/en.json          English name and description
 icon.svg                Plugin icon
 test/logic.test.mjs     Pure-logic tests (23)
-test/session-executor.test.mjs  Default session-executor integration test (1)
+test/session-executor.test.mjs  Default session-executor and dry-run integration tests (2)
 test/utils.test.mjs     Utils module-boundary and shared-tool tests (3)
 ```
 
@@ -211,7 +211,7 @@ Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionCont
 ## Tests
 
 ```sh
-npm test        # node --test, 27 tests
+npm test        # node --test, 28 tests
 ```
 
 Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output, and utils module boundaries (no reverse dependency on index.js; index.js compatibility exports come from the same source as utils).

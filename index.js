@@ -552,6 +552,11 @@ export function apply(ctx, config = {}) {
         log(`手动触发未启动：${verdict.text}`)
         return verdict
       }
+      if (cfg.dryRun) {
+        const text = `[dry-run] 工作区有 ${changed} 项改动，本该启动收尾：组件化整理 → 批判提交。`
+        log(`手动触发未启动：${text}`)
+        return { ok: false, text }
+      }
       clearProjectTimer(session)
       await startChain(session, cwd, git)
       log(`手动触发：${verdict.text}`)
