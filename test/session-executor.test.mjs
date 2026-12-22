@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { apply, DEFAULTS, FINISH_COMMAND } from '../index.js'
+
+function waitFor(check, timeoutMs = 2000) {
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now()
+    const tick = () => {
+      try {
+        if (check()) return resolve()
+      } catch (error) {
+        return reject(error)
+      }
+      if (Date.now() - startedAt > timeoutMs) return reject(new Error(`等待超时（${timeoutMs}ms）`))
+      setTimeout(tick, 5)
+    }
+    tick()
+  })
+}
+
+function fakeHost(cwd) {
+  const sessions = new Map()
+  const agents = new Map()
+  const handlers = new Map()
+  const commands = new Map()
+  const effects = []
+  const requests = []
+  const prompts = []
+  const renames = []
+  const subagentCalls = []
+  let nextStage = 0
+
+  const add = (id, header) => {
+    const session = { id, header, events: [] }
+    const agent = { id, session, status: 'idle', inbox: { nextTurn: [], nextStep: [] } }
+    sessions.set(id, session)
+    agents.set(id, agent)
+    return { session, agent }
+  }
+
+  const root = add('root-1', { cwd })
+  agents.get('root-1').status = 'running'
+
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') return { get: (id) => sessions.get(id) }
+      if (name === 'agents') {
+        return {
+          get: (id) => agents.get(id),
+          roots: () => [...agents.values()],
+          list: () => [...agents.values()],
+        }
+      }
+      if (name === 'sessionController') {
+        return {
+          async create(request) {
+            requests.push(request)
+            nextStage += 1
+            const id = `stage-${nextStage}`
+            const { session, agent } = add(id, { cwd: request.cwd, ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }) })
+            return { sessionId: session.id, agent }
+          },
+          async rename(args) {
+            renames.push(args)
+          },
+          async prompt(request, signal) {
+            prompts.push({ request, signal })
+            // 模拟新会话开始跑这一轮；结束由测试发 turn/end 事件。
+            const agent = agents.get(request.sessionId)
+            if (agent !== undefined) agent.status = 'running'
+          },
+        }
+      }
+      if (name === 'subagents') {
+        return {
+          async startActivation(spec) {
+            subagentCalls.push(spec)
+            throw new Error('session 执行器不应调用子代理')
+          },
+        }
+      }
+      return undefined
+    },
+    on(event, handler) {
+      const list = handlers.get(event) ?? []
+      list.push(handler)
+      handlers.set(event, list)
+    },
+    inject(_deps, callback) {
+      callback({
+        effect(fn) {
+          const cleanup = fn()
+          if (typeof cleanup === 'function') effects.push(cleanup)
+        },
+        commands: {
+          register(command) {
+            commands.set(command.name, command)
+          },
+        },
+        connection: {
+          fetch: {
+            register() {},
+          },
+        },
+      })
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') effects.push(cleanup)
+    },
+  }
+
+  const emit = (session, event) => {
+    for (const handler of handlers.get('session/event') ?? []) handler(session, event)
+  }
+
+  return { ctx, root, sessions, agents, commands, requests, prompts, renames, subagentCalls, effects, emit }
+}
+
+test('默认执行器 session：/finish 串行打开两个新会话，前一个结束后才开下一个', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-session-'))
+  const repo = path.join(base, 'repo')
+  const profile = path.join(base, 'profile')
+  const previousProfileDir = process.env.DSH_PROFILE_DIR
+  fs.mkdirSync(repo, { recursive: true })
+  fs.mkdirSync(profile, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n')
+  execFileSync('git', ['add', 'base.txt'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'init'], { cwd: repo })
+  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'dirty\n')
+  process.env.DSH_PROFILE_DIR = profile
+
+  const host = fakeHost(repo)
+  const logFile = path.join(profile, 'finish-line.log')
+  try {
+    apply(host.ctx, { logFile, decisionsFile: path.join(profile, 'decisions.jsonl') })
+    const command = host.commands.get(FINISH_COMMAND)
+    assert.ok(command, '/finish 命令应已注册')
+
+    const first = await command.handler({ agent: host.root.agent, rawInput: '' })
+    assert.equal(first.kind, 'success', first.text)
+    assert.equal(host.requests.length, 1)
+    assert.equal(host.prompts.length, 1)
+    assert.equal(host.prompts[0].request.content[0].text, DEFAULTS.stages[0].prompt)
+    assert.equal(host.subagentCalls.length, 0, '默认执行器不应调用子代理')
+    assert.match(host.renames[0].title, /^收尾② 组件化整理 ← /)
+
+    // 第一步还在跑：手动再触发会被拦，不会提前开第二个会话。
+    const second = await command.handler({ agent: host.root.agent, rawInput: '' })
+    assert.equal(second.kind, 'error')
+    assert.match(second.text, /正在运行/)
+    assert.equal(host.requests.length, 1)
+    assert.equal(host.prompts.length, 1)
+
+    const stageOne = host.sessions.get('stage-1')
+    const stageOneAgent = host.agents.get('stage-1')
+    stageOneAgent.status = 'idle'
+    host.emit(stageOne, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await waitFor(() => host.prompts.length === 2)
+
+    assert.equal(host.requests.length, 2)
+    assert.equal(host.prompts[0].request.sessionId, 'stage-1')
+    assert.equal(host.prompts[1].request.sessionId, 'stage-2')
+    assert.equal(host.prompts[1].request.content[0].text, DEFAULTS.stages[1].prompt)
+    assert.match(host.renames[1].title, /^收尾③ 批判提交 ← /)
+
+    const stageTwo = host.sessions.get('stage-2')
+    const stageTwoAgent = host.agents.get('stage-2')
+    stageTwoAgent.status = 'idle'
+    host.emit(stageTwo, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const stateFile = path.join(profile, 'finish-line.state.json')
+    await waitFor(() => {
+      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      return state.chains['root-1']?.status === 'done'
+    })
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    assert.deepEqual(state.chains['root-1'].sessions, ['stage-1', 'stage-2'])
+    assert.equal(host.requests.length, 2, '两步结束后不再开第三个会话')
+    assert.equal(host.subagentCalls.length, 0)
+    const log = fs.readFileSync(logFile, 'utf8')
+    assert.match(log, /执行器=session/)
+    assert.match(log, /收尾第 1 步已在新会话 stage-1 开始/)
+    assert.match(log, /收尾第 2 步已在新会话 stage-2 开始/)
+    assert.match(log, /全部完成（2 个新会话）/)
+  } finally {
+    for (const cleanup of host.effects) cleanup()
+    if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
+    else process.env.DSH_PROFILE_DIR = previousProfileDir
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})

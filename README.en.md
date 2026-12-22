@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-23-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-27-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finished, it automatically runs two commands in series:
@@ -38,19 +38,19 @@ all sessions in this project idle ──▶ 20 minutes with no activity (any act
                               check: Git repo && changes && tool called && work done
                                             │
                                             ▼
-                                 subagent A: componentization cleanup
+                                wrap-up session A: componentization cleanup
                                             │ await result
                                             ▼
-                                 subagent B: critical commit
+                                wrap-up session B: critical commit
                                             │
                                             ▼
                                           chain done
 ```
 
-- After the checks pass, subagent A starts and runs "componentization cleanup": it moves shared functions from `git diff` into utils / shared modules.
-- When A ends, subagent B starts and runs "critical commit": it calls `cc-git-commit` to review the diff in batches, commit, and push.
-- Each step is one verbatim sentence, configured in `stages`. Subagents start from an empty conversation and receive **only that sentence, with no extra prompt**; they read `git diff` themselves and work from the repository context they find.
-- No `agentOptions` is passed. Subagents inherit the parent session's provider / model / reasoning tier and are not downgraded to profile defaults.
+- After the checks pass, wrap-up session A opens and runs "componentization cleanup": it moves shared functions from `git diff` into utils / shared modules.
+- When A ends, wrap-up session B opens and runs "critical commit": it calls `cc-git-commit` to review the diff in batches, commit, and push.
+- Each step is one verbatim sentence, configured in `stages`. Wrap-up sessions start from an empty conversation and receive **only that sentence, with no extra prompt**; they read `git diff` themselves and work from the repository context they find.
+- Wrap-up sessions inherit the parent session's preset and model and are not downgraded to profile defaults.
 - One chain per round of work. After a chain ends (done or failed), the quiet timer will not wrap the same round again unless a new tool call has happened; a later tool call means new work and allows a new chain. Manual `/finish` is not limited by this. Chain state is written to disk and restored from the state file after a DSH restart.
 - A turn does not end while the AI is asking a question in the task session, so the chain does not start. It does not answer on the session's behalf.
 
@@ -69,9 +69,9 @@ dsh plugin --profile <your-profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 
 The `desktop` profile is owned by DeepSeek Harness.app, and command-line changes to it are rejected. For the desktop build, do it manually in three steps: create a same-named symlink under `~/.dsh/profiles/desktop/node_modules/`, add `"dsh-finish-line": "link:/absolute/path"` to `dependencies` in `package.json`, append `"dsh-finish-line"` to `dsh.profile.bundles`, then restart. Installing from the in-app Plugins page has the same effect.
 
-The bundled `cordis.patch.yml` inserts the plugin line and sets the executor to `subagent`; no manual edit of the profile's patch file is needed.
+The bundled `cordis.patch.yml` inserts the plugin line and sets the executor to `session`; no manual edit of the profile's patch file is needed.
 
-To verify: in a Git repository with changes, have the AI run a small task that makes a tool call, then type `/finish` (no 20-minute wait) and check `~/.dsh/logs/finish-line.log` for `启动收尾链` and the `子代理已启动` / `结束` lines of both steps.
+To verify: in a Git repository with changes, have the AI run a small task that makes a tool call, then type `/finish` (no 20-minute wait) and check `~/.dsh/logs/finish-line.log` for `启动收尾链` and the `已在新会话 … 开始` line of each step.
 
 On a first install, run with `dryRun: true`: logs only, no code changes. Turn it off once the trigger timing is confirmed.
 
@@ -82,14 +82,14 @@ On a first install, run with `dryRun: true`: logs only, no code changes. Turn it
 | Auto trigger | Acts only when every trigger condition holds; no fuzzy matching. |
 | Idle period | Starts only after 20 minutes of no activity in this project; any activity resets the timer, so it never collides with you coming back to continue. |
 | Manual early run | Type `/finish` in any session to start this project's wrap-up immediately, skipping the idle wait; the project shares one chain, so repeat triggers are refused. |
-| Two serial steps | The next step starts only after the previous step's subagent ends; order is changed in `stages`. |
-| Empty-conversation subagents | No inherited chat history or injected context; only the step sentence, nothing more. |
+| Two serial steps | The next step starts only after the previous step's session ends; order is changed in `stages`. |
+| Fresh sessions | No inherited chat history or injected context; only the step sentence, nothing more. |
 | Model inheritance | `agentOptions: null`; keeps the parent session's model and reasoning tier. |
-| Two executors | `subagent` (default, not listed in the sidebar) or `session` (two new sessions, visible in the sidebar). |
+| Two executors | `session` (default, two new sessions, visible in the sidebar) or `subagent` (not listed in the sidebar). |
 | Persona is mandatory | When a subagent reports "can't decide / needs a decision", the distilled persona **always** decides and the decision is sent back to the same subagent; in `session` mode the persona **always** answers stage-session questions. **No switch — this is business logic, not an option.** |
 | Resume | Chain state on disk, kept 7 days, at most 300 entries. |
 | Visible answering | When the persona answers, the question, all options, and the persona's choice are appended to the stage session as a message you can see; a JSONL ledger is written as well. |
-| dry-run | Writes the decision and logs only; starts no subagent, changes no code. |
+| dry-run | Writes the decision and logs only; starts no new session, changes no code. |
 | Zero dependencies | Only host services injected by DSH and Node built-in modules. |
 
 ## Manual early run
@@ -118,7 +118,7 @@ Override the plugin line's `config:` in `~/.dsh/profiles/desktop/cordis.patch.ym
   name: dsh-finish-line
   config:
     enabled: true
-    executor: subagent      # subagent | session
+    executor: session       # subagent | session
     dryRun: false
     requireToolCall: true
 ```
@@ -126,7 +126,7 @@ Override the plugin line's `config:` in `~/.dsh/profiles/desktop/cordis.patch.ym
 | Key | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Master switch. |
-| `executor` | `subagent` | `subagent`: in-process spawn, empty conversation, not listed in the sidebar; `session`: two new top-level sessions, visible in the sidebar. |
+| `executor` | `session` | `session`: two new top-level sessions, visible in the sidebar; `subagent`: in-process spawn, empty conversation, not listed in the sidebar. |
 | `dryRun` | `false` | Logs only, no real run. |
 | `idleMs` | `1200000` (20 min) | Idle period: how long the project must be quiet after its last activity. Any activity resets the timer. |
 | `requireToolCall` | `true` | Triggers only if the session made at least one tool call. |
@@ -145,7 +145,7 @@ Override the plugin line's `config:` in `~/.dsh/profiles/desktop/cordis.patch.ym
 
 **Four non-negotiable rules for the persona (fixed by the user, 2026-11-25):**
 
-1. When subagent A (refactor) or B (critical commit) needs a user decision, the distilled persona **must** decide, and the decision is sent back to the same subagent. Triggered by **signal detection** on the report; no extra prompt is given to subagents, and no switch exists.
+1. When a wrap-up step (componentization cleanup or critical commit) needs a user decision, the distilled persona **must** decide: in `session` mode it answers questions in the wrap-up session, and in `subagent` mode the decision is sent back to the same subagent. No extra prompt is given to subagents, and no switch exists.
 2. The persona is **not bound to any machine-specific offline model**. Its inference route follows the host's current `agentDefaultModel` selection (the default model chosen in the GUI); changing environments changes the route automatically.
 3. The distilled artifact `persona/persona.md` **lives in this repository** — installed with the plugin, never a stray file under `~/.dsh`, and there is no "use a built-in placeholder until distilled" path.
 4. Decision/answering failures are never faked as success: in `subagent` mode the chain stops and logs the stuck report; in `session` mode it hands back to a human.
@@ -154,7 +154,7 @@ The persona file is a **decision-criteria library**, not a character biography �
 
 ## Two executors
 
-| | `subagent` (default) | `session` |
+| | `subagent` | `session` (default) |
 | --- | --- | --- |
 | Form | In-process spawn, empty conversation, step sentence only | Two new top-level sessions, visible in the sidebar, one sentence |
 | Model | Inherits the parent session's model | Inherits the parent session's preset and model |
@@ -162,7 +162,7 @@ The persona file is a **decision-criteria library**, not a character biography �
 | Can't decide | **Mandatory**: detects "can't decide" → persona decides → decision sent back to the same subagent | **Mandatory**: `ask_user_question` → persona answers |
 | Can it ask questions | No (host `DELEGATED_CALLER` refuses); "can't decide" in the report is detected | Yes, intercepted and answered by the persona |
 
-Use `subagent` to save tokens; use `session` to watch and take over at any time. The persona is mandatory in both executors; only the form differs.
+`session` is the default (watch and take over at any time); use `subagent` to save tokens. The persona is mandatory in both executors; only the form differs.
 
 ## Logs and diagnostics
 
@@ -178,19 +178,32 @@ If it did not trigger, locate the cause from the last log line:
 | `不在 Git 仓库` | The session cwd is not a Git repository. |
 | `工作区干净` | No changes; does not trigger by design. |
 | `还有排队输入` | Extra messages have not finished; wait longer. |
-| `启动收尾链` with no `子代理已启动` after it | The subagent backend did not start; read the error on the next line. |
+| `启动收尾链` with no `已在新会话 … 开始` after it | The new session did not start; read the error on the next line. |
 | `收尾第 N 步结束 stopReason=…` | That step ended; the summary shows what it did. |
 
 ## Architecture
 
 ```
-index.js                All plugin logic: trigger checks, chain state machine, subagent spawn, persona decisions, answering
+index.js                Plugin assembly and orchestration: trigger checks, chain state machine, session / subagent executors, event wiring
+utils/config.js         Default config and resolveConfig validation / clamping
+utils/stage.js          Stage titles and first-prompt text
+utils/questions.js      Question trimming, answer validation / parsing, decision display, signal detection
+utils/session.js        Pure agent / project / chain predicates (idle, alive, same project)
+utils/subagent.js       Subagent activation spec (host contract)
+utils/text.js           Text extraction from session events and subagent results
+utils/git.js            Git probing and change counting
+utils/state.js          Logger, decision ledger, atomic chain-state persistence
+utils/persona.js        Distilled persona component (read persona, call host default model to decide / answer)
+utils/http.js           Route JSON responses
+utils/errors.js         Error text extraction
 persona/persona.md      Distilled persona artifact (criteria library), shipped with the repository
 cordis.patch.yml        bundle patch: inserts the plugin line and supplies default config
 locale/zh.json          Chinese name and one-line description for the plugin market
 locale/en.json          English name and description
 icon.svg                Plugin icon
-test/logic.test.mjs     Pure-logic tests (21)
+test/logic.test.mjs     Pure-logic tests (23)
+test/session-executor.test.mjs  Default session-executor integration test (1)
+test/utils.test.mjs     Utils module-boundary and shared-tool tests (3)
 ```
 
 Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`) and Node built-in modules; no build step; state and logs both live under `~/.dsh`.
@@ -198,20 +211,20 @@ Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionCont
 ## Tests
 
 ```sh
-npm test        # node --test, 21 tests
+npm test        # node --test, 27 tests
 ```
 
-Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output.
+Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output, and utils module boundaries (no reverse dependency on index.js; index.js compatibility exports come from the same source as utils).
 
 One of them is a **hard constraint**: `buildStagePrompt` output must equal the stage sentence verbatim, and the source must not contain `buildSubagentPrompt` / `subagentRules` / `NEED-DECISION`; both first-prompt sites must call `buildStagePrompt(stage)` directly. Anyone trying to add extra prompt text for subagents makes `npm test` fail — a regression guard for "subagents receive only the sentence".
 
 ## Limits
 
-- Subagents are not listed in the sidebar. To take over, set `executor: session` or open the parent session's subagents directory.
-- "Can't decide" is detected from signal phrases in the subagent's report (no extra prompt involved). A false positive costs one extra persona call and does not redo the work; a failed decision never passes silently — the chain stops and logs the stuck report.
+- The default `session` executor lists wrap-up sessions in the sidebar so you can take over at any time; switch to `executor: subagent` to save tokens (not listed in the sidebar; see the parent session's subagents directory).
+- In `subagent` mode, "can't decide" is detected from signal phrases in the subagent's report (no extra prompt involved). A false positive costs one extra persona call and does not redo the work; a failed decision never passes silently — the chain stops and logs the stuck report.
 - Persona inference uses the host's GUI-selected default model (`agentDefaultModel.currentSelection()`); no machine binding. No default model configured → failed decision logged, chain stops.
 - A large untracked directory also counts as a change. `git status` reports it as "has changes"; commit or clean it first.
-- `session` mode does not answer plan approvals. Questions with `plan-review` intent are not answered; the chain would rather hang and wait for a human.
+- `session` mode does not answer plan approvals. Questions with `plan-review` intent are not answered; the chain would rather hang and wait for a human (the default executor is this mode).
 - A DSH restart is required. The host half is an in-process module and loads only at startup.
 - Depends on host seams: `ctx.sessions` / `ctx.subagents` / `ctx.llm` / `ctx.agentDefaultModel`. If upstream changes these seams, this plugin has to follow.
 

@@ -30,9 +30,9 @@ const stages = [
   { id: 'b', titlePrefix: '收尾③ 批判提交', prompt: '批判提交' },
 ]
 
-test('resolveConfig 默认值：subagent 执行器、不传 agentOptions（继承父会话满血模型）', () => {
+test('resolveConfig 默认值：session 执行器、不传 agentOptions（继承父会话满血模型）', () => {
   const cfg = resolveConfig({})
-  assert.equal(cfg.executor, 'subagent')
+  assert.equal(cfg.executor, 'session')
   assert.equal(cfg.subagent.agentOptions, null)
   assert.equal(cfg.requireToolCall, true)
   assert.equal(cfg.stages.length, 2)

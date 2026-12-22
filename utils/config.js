@@ -22,8 +22,8 @@ export function nonEmptyString(value, fallback) {
 /** 默认配置。 */
 export const DEFAULTS = {
   enabled: true,
-  /** `subagent`（默认，省 token、满血、空对话）或 `session`（新会话，侧栏可见）。 */
-  executor: 'subagent',
+  /** `session`（默认，新会话，侧栏可见）或 `subagent`（省 token、满血、空对话）。 */
+  executor: 'session',
   /** 只写日志、不真跑（首次安装先观察用）。 */
   dryRun: false,
   /**

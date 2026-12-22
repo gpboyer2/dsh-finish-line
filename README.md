@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-23-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-27-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -38,19 +38,19 @@
                               判定：Git 仓库 && 有改动 && 调过工具 && 活干完
                                             │
                                             ▼
-                                  子代理 A：组件化整理
+                                 收尾新会话 A：组件化整理
                                             │ await result
                                             ▼
-                                  子代理 B：批判提交
+                                 收尾新会话 B：批判提交
                                             │
                                             ▼
                                            链完成
 ```
 
-- 判定通过后启动子代理 A，执行「组件化整理」：把 `git diff` 里的公共函数收进 utils / 公共模块。
-- A 结束后启动子代理 B，执行「批判提交」：调 `cc-git-commit` 分批审 diff、提交、推送。
-- 两步各是一句原话，在 `stages` 里配置。子代理从空对话开始，**只收到这一句，没有任何额外提示词**；自己看 `git diff`，结合仓库上下文干活。
-- 不传 `agentOptions`，子代理继承父会话的 provider / model / 推理档，不会被 profile 的默认值降级。
+- 判定通过后打开收尾新会话 A，执行「组件化整理」：把 `git diff` 里的公共函数收进 utils / 公共模块。
+- A 结束后打开收尾新会话 B，执行「批判提交」：调 `cc-git-commit` 分批审 diff、提交、推送。
+- 两步各是一句原话，在 `stages` 里配置。收尾新会话从空对话开始，**只收到这一句，没有任何额外提示词**；自己看 `git diff`，结合仓库上下文干活。
+- 收尾新会话继承父会话的 preset 与模型，不会被 profile 的默认值降级。
 - 同一轮工作只收尾一次。链结束（完成或失败）后，只要没再出现新的工具调用，静默期到点也不会把同一轮再收尾一遍；用户后续又让 AI 干活（发生工具调用，即新工作），才允许起下一条链。手动 `/finish` 不受此限。链状态落盘，DSH 重启后从状态文件恢复。
 - 任务会话里 AI 提问时回合不结束，收尾链不会启动；它不替你回答。
 
@@ -69,9 +69,9 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 
 `desktop` profile 由 DeepSeek Harness.app 独占，命令行会被拒。桌面版手动三步：在 `~/.dsh/profiles/desktop/node_modules/` 下建同名软链、`package.json` 的 `dependencies` 加 `"dsh-finish-line": "link:/绝对路径"`、`dsh.profile.bundles` 末尾加 `"dsh-finish-line"`，再重启。在应用内「插件」页安装也一样。
 
-包内的 `cordis.patch.yml` 自动插入插件行并把执行器设为 `subagent`，不用手改 profile 的 patch 文件。
+包内的 `cordis.patch.yml` 自动插入插件行并把执行器设为 `session`，不用手改 profile 的 patch 文件。
 
-验证：在一个有改动的 Git 仓库里让 AI 干一件带工具调用的小活，然后输入 `/finish`（不等 20 分钟），看 `~/.dsh/logs/finish-line.log` 是否出现「启动收尾链」，以及两步的「子代理已启动 / 结束」。
+验证：在一个有改动的 Git 仓库里让 AI 干一件带工具调用的小活，然后输入 `/finish`（不等 20 分钟），看 `~/.dsh/logs/finish-line.log` 是否出现「启动收尾链」，以及两步的「已在新会话 … 开始」。
 
 首次安装建议先 `dryRun: true`：只写日志、不动代码，确认触发时机后再关掉。
 
@@ -82,14 +82,14 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | 自动触发 | 触发条件全部满足才动手，不做模糊判断。 |
 | 静默期 | 本项目 20 分钟没有任何动静才启动收尾；任何活动都重置计时，避免和回来接着干的你撞车。 |
 | 手动提前收尾 | 在任意会话输入 `/finish`，跳过静默期立即启动本项目收尾；同一项目共享一条链，重复触发会被拒。 |
-| 两步串行 | 前一步的子代理结束后才启下一步；顺序在 `stages` 里改。 |
-| 空对话子代理 | 不继承聊天记录、不预置上下文，只发步骤原话，一个字不多。 |
+| 两步串行 | 前一步的新会话结束后才开下一个；顺序在 `stages` 里改。 |
+| 全新会话 | 不继承聊天记录、不预置上下文，只发步骤原话，一个字不多。 |
 | 模型继承 | `agentOptions: null`，沿用父会话的模型与推理档。 |
-| 两种执行器 | `subagent`（默认，侧栏不列）或 `session`（两个新会话，侧栏可见）。 |
+| 两种执行器 | `session`（默认，两个新会话，侧栏可见）或 `subagent`（侧栏不列）。 |
 | 人格必然介入 | 子代理汇报「定不了 / 需要拍板」→ 蒸馏人格必然拍板，决定发回同一子代理；session 模式的收尾提问必然由人格代答。**没有开关，是必然业务。** |
 | 断点恢复 | 链状态落盘，保留 7 天、最多 300 条。 |
 | 代答可见 | 人格代答时，问题、全部选项、人格选择会作为一条消息写进收尾会话，肉眼可见；同时落 JSONL 台账。 |
-| dry-run | 只写判定与日志，不启子代理、不改代码。 |
+| dry-run | 只写判定与日志，不启新会话、不改代码。 |
 | 零依赖 | 只用 DSH 注入的宿主服务与 Node 内置模块。 |
 
 ## 手动提前收尾
@@ -118,7 +118,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
   name: dsh-finish-line
   config:
     enabled: true
-    executor: subagent      # subagent | session
+    executor: session       # subagent | session
     dryRun: false
     requireToolCall: true
 ```
@@ -126,7 +126,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 总开关。 |
-| `executor` | `subagent` | `subagent`：进程内 spawn，空对话，侧栏不列；`session`：两个全新顶层会话，侧栏可见。 |
+| `executor` | `session` | `session`：两个全新顶层会话，侧栏可见；`subagent`：进程内 spawn，空对话，侧栏不列。 |
 | `dryRun` | `false` | 只写日志、不真跑。 |
 | `idleMs` | `1200000`（20 分钟） | 静默期：本项目最后一次动静后要静多久才收尾。任何活动都重置计时。 |
 | `requireToolCall` | `true` | 本会话至少一次工具调用才触发。 |
@@ -145,7 +145,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 
 **人格的四条铁律（2026-11-25 用户定死，不可配置）：**
 
-1. 子代理 A（组件化整理）或 B（批判提交）遇到需要用户拍板的事，**必然**把蒸馏人格请出来判定，决定发回同一个子代理继续。靠插件对汇报的**信号检测**自动触发，不给子代理任何额外提示词，也不靠开关。
+1. 收尾步骤（组件化整理或批判提交）遇到需要用户拍板的事，**必然**把蒸馏人格请出来判定：`session` 模式下代答收尾会话的提问，`subagent` 模式下决定发回同一个子代理继续。不给子代理任何额外提示词，也不靠开关。
 2. 人格**不绑定任何特定机器上的离线模型**。推理路由跟随宿主 `agentDefaultModel` 的当前选择（GUI 里选的默认模型），换环境自动换。
 3. 蒸馏人格产物 `persona/persona.md` **在本仓库里**，装上就有；不是 `~/.dsh` 下的散落文件，也没有「还没蒸馏就先用内置兜底」这一说。
 4. 拍板/代答失败不作假成功：subagent 模式链停下并把卡点原文写进日志，session 模式交回真人。
@@ -154,7 +154,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 
 ## 两种执行器
 
-| | `subagent`（默认） | `session` |
+| | `subagent` | `session`（默认） |
 | --- | --- | --- |
 | 形态 | 进程内 spawn，空对话，只有步骤原话 | 两个全新顶层会话，侧栏可见，一句原话 |
 | 模型 | 继承父会话模型 | 继承父会话 preset 与模型 |
@@ -162,7 +162,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | 拿不定主意 | **必然**：检测到「定不了」→ 人格拍板 → 发回同一子代理 | **必然**：`ask_user_question` → 人格代答 |
 | 能否提问 | 不能（宿主 `DELEGATED_CALLER` 拒绝），汇报里说「定不了」即被检测 | 能，由人格拦下代答 |
 
-省 token 用 `subagent`；要随时盯着、随时接手用 `session`。两种执行器的人格介入都是必然业务，只是形态不同。
+默认用 `session`（随时盯着、随时接手）；省 token 用 `subagent`。两种执行器的人格介入都是必然业务，只是形态不同。
 
 ## 日志与诊断
 
@@ -178,19 +178,32 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | 「不在 Git 仓库」 | 会话 cwd 不是 Git 仓库。 |
 | 「工作区干净」 | 没有改动，按设计不触发。 |
 | 「还有排队输入」 | 多敲的消息还没跑完，再等。 |
-| 「启动收尾链」后没有「子代理已启动」 | 子代理后端没起来，看下一行错误。 |
+| 「启动收尾链」后没有「已在新会话 … 开始」 | 新会话没起来，看下一行错误。 |
 | 「收尾第 N 步结束 stopReason=…」 | 该步结束，摘要里有它做了什么。 |
 
 ## 架构
 
 ```
-index.js                  插件全部逻辑：触发判定、链状态机、子代理 spawn、人格拍板、代答
+index.js                  插件装配与流程编排：触发判定、链状态机、新会话 / 子代理执行器、事件接线
+utils/config.js           默认配置与 resolveConfig 校验 / 钳制
+utils/stage.js            步骤标题与首条提示词
+utils/questions.js        提问裁剪、答案校验 / 解析、代答展示、信号检测
+utils/session.js          agent / 项目 / 链的纯判定（空闲、存活、同一项目）
+utils/subagent.js         子代理启动入参（宿主契约）
+utils/text.js             会话事件与子代理结果的文本提取
+utils/git.js              git 探测与改动计数
+utils/state.js            日志、决策台账、链状态原子落盘
+utils/persona.js          蒸馏人格组件（读人格、调宿主默认模型拍板 / 代答）
+utils/http.js             路由 JSON 响应
+utils/errors.js           错误文本提取
 persona/persona.md        蒸馏人格产物（判据库），随仓库分发
 cordis.patch.yml          bundle patch：插入插件行并给默认配置
 locale/zh.json            插件市场里的中文名与一句话描述
 locale/en.json            英文名与描述
 icon.svg                  插件图标
-test/logic.test.mjs       纯逻辑测试（21 条）
+test/logic.test.mjs       纯逻辑测试（23 条）
+test/session-executor.test.mjs  默认 session 执行器集成测试（1 条）
+test/utils.test.mjs       utils 模块边界与公共工具测试（3 条）
 ```
 
 只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
@@ -198,20 +211,20 @@ test/logic.test.mjs       纯逻辑测试（21 条）
 ## 测试
 
 ```sh
-npm test        # node --test，21 条
+npm test        # node --test，27 条
 ```
 
-覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错。
+覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错，以及 utils 模块边界（不反向依赖 index.js、index.js 兼容导出与 utils 同源）。
 
 其中一条是**硬约束**：`buildStagePrompt` 的输出必须与步骤原话逐字相等，且源码里不得出现 `buildSubagentPrompt` / `subagentRules` / `NEED-DECISION` 字样，两处首条提示必须直接调用 `buildStagePrompt(stage)`。任何人想再给子代理加额外提示词，`npm test` 立刻报错——这是对「子代理只收原话」的回归防线。
 
 ## 边界
 
-- 子代理侧栏不可见。要接管就改 `executor: session`，或去父会话的子代理目录。
-- 「定不了」靠子代理汇报里的信号词自动检测（不靠任何额外提示词）；误判只会多一次人格调用，不会重复干活；漏判不会静默放过——拍板失败链会停下，卡点留在日志。
+- 默认 `session`：收尾新会话侧栏可见，可随时接管；要省 token 可改 `executor: subagent`（侧栏不可见，去父会话的子代理目录看）。
+- `subagent` 模式下「定不了」靠子代理汇报里的信号词自动检测（不靠任何额外提示词）；误判只会多一次人格调用，不会重复干活；漏判不会静默放过——拍板失败链会停下，卡点留在日志。
 - 人格拍板用的模型是宿主 GUI 里选的默认模型（`agentDefaultModel.currentSelection()`），不绑定任何机器。没配过默认模型 → 拍板失败并记日志，链停下。
 - 未跟踪的大目录也算改动。`git status` 会把它算作「有改动」，先提交或清理。
-- `session` 模式不代答计划审批。`plan-review` 意图的提问不会被替答，宁可挂住等真人。
+- `session` 模式不代答计划审批。`plan-review` 意图的提问不会被替答，宁可挂住等真人（默认执行器即此模式）。
 - 必须重启 DSH 才生效。Host 半是进程内模块，只在启动时加载。
 - 依赖宿主接缝：`ctx.sessions` / `ctx.subagents` / `ctx.llm` / `ctx.agentDefaultModel`；上游改这些接缝就得跟着改。
 

@@ -1,19 +1,17 @@
 # Bundle patch for dsh-finish-line.
 #
-# 插入本插件一行。executor: subagent —— 收尾两步走进程内 spawn 子代理：
-#   · 不传 agentOptions，子代理继承父会话的 provider/model（满血）
-#   · 子代理空对话开始，首条提示 = 步骤原话 + NEED-DECISION 协议，父上下文不预置
-#   · 子代理不能 ask_user_question（宿主 DELEGATED_CALLER）；它汇报「定不了」
-#     时，蒸馏人格必然拍板，决定发回同一子代理。这是必然业务，没有开关，
+# 插入本插件一行。executor: session —— 收尾两步串行各开一个全新顶层会话：
+#   · 侧栏可见，每步一句步骤原话，不预置父上下文
+#   · 收尾会话里的提问由蒸馏人格必然代答；这是必然业务，没有开关，
 #     也不绑定任何机器上的离线模型（路由跟随宿主 agentDefaultModel）。
-# 想改回「侧栏可见的两个新会话 + 人格代答」：executor: session。
+# 想改用「进程内 spawn 子代理 + 汇报定不了时人格拍板」：executor: subagent。
 # 首次想只看不动手：dryRun: true。
 - insert:
     - id: finish-line
       name: dsh-finish-line
       config:
         enabled: true
-        executor: subagent
+        executor: session
         dryRun: false
         quietMs: 20000
         requireToolCall: true
