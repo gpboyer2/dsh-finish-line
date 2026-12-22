@@ -68,6 +68,16 @@ export function answerDisplay(answer) {
     : answer.selected.join(' / ')
 }
 
+/** 人格代答的可读摘要（写日志用）：问题标题 → 人格选择。 */
+export function answerSummary(questions, answers) {
+  return answers
+    .map((item) => {
+      const question = questions.find((entry) => entry.id === item.id)
+      return `${question?.header ?? item.id} → ${answerDisplay(item)}`
+    })
+    .join('；')
+}
+
 /**
  * 把一次人格代答格式化成会话里肉眼可读的消息：问题、全部选项、人格选择。
  * 这条消息会以 user/message 追加进收尾会话，用户随时能看到、复盘。

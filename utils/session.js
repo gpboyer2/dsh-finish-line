@@ -1,5 +1,11 @@
 /** 会话 / agent / 项目身份的纯判定（导出便于单测）。 */
 
+/** 项目身份用的路径：只取会话自己的 header.cwd，绝不拿 defaultDirectory 兜底。 */
+export function sessionCwd(session) {
+  const cwd = session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : ''
+}
+
 /** agent 是否没有排队输入（只看 inbox，不看 status）。 */
 export function isInboxEmpty(agent) {
   if (agent === undefined) return true

@@ -189,6 +189,7 @@ utils/config.js         Default config and resolveConfig validation / clamping
 utils/stage.js          Stage titles and first-prompt text
 utils/questions.js      Question trimming, answer validation / parsing, decision display, signal detection
 utils/session.js        Pure agent / project / chain predicates (idle, alive, same project)
+utils/host.js           Host service access (sessions, agents, workspaces, projections, pinning)
 utils/subagent.js       Subagent activation spec (host contract)
 utils/text.js           Text extraction from session events and subagent results
 utils/git.js            Git probing and change counting
@@ -203,15 +204,15 @@ locale/en.json          English name and description
 icon.svg                Plugin icon
 test/logic.test.mjs     Pure-logic tests (23)
 test/session-executor.test.mjs  Default session-executor and dry-run integration tests (2)
-test/utils.test.mjs     Utils module-boundary and shared-tool tests (3)
+test/utils.test.mjs     Utils module-boundary and shared-tool tests (7)
 ```
 
-Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`) and Node built-in modules; no build step; state and logs both live under `~/.dsh`.
+Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel` / `workspaceRegistry` / `sessionProjections`) and Node built-in modules; no build step; state and logs both live under `~/.dsh`.
 
 ## Tests
 
 ```sh
-npm test        # node --test, 28 tests
+npm test        # node --test, 32 tests
 ```
 
 Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output, and utils module boundaries (no reverse dependency on index.js; index.js compatibility exports come from the same source as utils).

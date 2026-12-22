@@ -189,6 +189,7 @@ utils/config.js           默认配置与 resolveConfig 校验 / 钳制
 utils/stage.js            步骤标题与首条提示词
 utils/questions.js        提问裁剪、答案校验 / 解析、代答展示、信号检测
 utils/session.js          agent / 项目 / 链的纯判定（空闲、存活、同一项目）
+utils/host.js             宿主服务访问（会话、agent、工作区、投影、置顶）
 utils/subagent.js         子代理启动入参（宿主契约）
 utils/text.js             会话事件与子代理结果的文本提取
 utils/git.js              git 探测与改动计数
@@ -203,15 +204,15 @@ locale/en.json            英文名与描述
 icon.svg                  插件图标
 test/logic.test.mjs       纯逻辑测试（23 条）
 test/session-executor.test.mjs  默认 session 执行器与 dry-run 集成测试（2 条）
-test/utils.test.mjs       utils 模块边界与公共工具测试（3 条）
+test/utils.test.mjs       utils 模块边界与公共工具测试（7 条）
 ```
 
-只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
+只用 `ctx` 注入的宿主服务（`sessions` / `agents` / `sessionController` / `llm` / `subagents` / `agentDefaultModel` / `workspaceRegistry` / `sessionProjections`）与 Node 内置模块；没有构建步骤；状态与日志都落在 `~/.dsh` 下。
 
 ## 测试
 
 ```sh
-npm test        # node --test，28 条
+npm test        # node --test，32 条
 ```
 
 覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错，以及 utils 模块边界（不反向依赖 index.js、index.js 兼容导出与 utils 同源）。

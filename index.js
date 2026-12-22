@@ -40,6 +40,7 @@
  *   utils/stage.js     步骤标题与首条提示词
  *   utils/questions.js 提问裁剪、答案校验/解析、代答展示、信号检测
  *   utils/session.js   agent / 项目 / 链的纯判定
+ *   utils/host.js      宿主服务访问（会话、agent、工作区、投影、置顶）
  *   utils/subagent.js  子代理启动入参（宿主契约）
  *   utils/text.js      会话事件与子代理结果的文本提取
  *   utils/git.js       git 探测与改动统计
@@ -58,10 +59,11 @@ import { randomUUID } from 'node:crypto'
 import { DEFAULTS, resolveConfig } from './utils/config.js'
 import { describeError } from './utils/errors.js'
 import { countStatusEntries, createGit } from './utils/git.js'
+import { createHostClient } from './utils/host.js'
 import { jsonResponse } from './utils/http.js'
 import { buildUserMessage, createPersonaClient } from './utils/persona.js'
 import {
-  answerDisplay,
+  answerSummary,
   formatDecisionMessage,
   needsDecision,
   questionsForModel,
@@ -75,6 +77,7 @@ import {
   isInboxEmpty,
   manualVerdict,
   sameProjectIdentity,
+  sessionCwd,
   sessionHasToolCall,
 } from './utils/session.js'
 import { buildStagePrompt, stageTitle } from './utils/stage.js'
@@ -152,6 +155,7 @@ export function apply(ctx, config = {}) {
   /* ---------------- 组件装配 ---------------- */
 
   const log = createLogger({ file: cfg.logFile, dryRun: cfg.dryRun })
+  const host = createHostClient({ ctx, log })
   const recordDecision = createDecisionLedger({ file: cfg.decisionsFile, log })
   const stateStore = createStateStore({ file: stateFile(), chains, stageSessions, log })
   const loadState = stateStore.load
@@ -167,49 +171,7 @@ export function apply(ctx, config = {}) {
     log(message)
   }
 
-  /* ---------------- 宿主服务 ---------------- */
-
-  function sessionsService() {
-    return ctx.get('sessions')
-  }
-
-  function liveAgent(sessionId) {
-    const agents = ctx.get('agents')
-    if (agents === undefined || typeof agents.get !== 'function') return undefined
-    return agents.get(sessionId)
-  }
-
-  function workspaceOf(session) {
-    try {
-      const registry = ctx.get('workspaceRegistry')
-      if (registry === undefined || typeof registry.list !== 'function') return undefined
-      for (const workspace of registry.list()) {
-        if (Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(session.id)) return workspace
-      }
-    } catch {
-      // 没有工作区服务时退回 cwd
-    }
-    return undefined
-  }
-
-  /** 读会话投影里的字符串值；读不到返回 undefined。 */
-  function sessionProjection(session, key) {
-    try {
-      const value = ctx.get('sessionProjections')?.stateOf(session, key)
-      if (typeof value === 'string' && value !== '') return value
-    } catch {
-      // 没有投影服务或读失败时退回调用方的兜底
-    }
-    return undefined
-  }
-
-  function selectedPreset(session) {
-    return sessionProjection(session, 'agentPreset') ?? session.header.agentPreset
-  }
-
-  function sessionTitle(session) {
-    return sessionProjection(session, 'title') ?? ''
-  }
+  /* ---------------- 会话空闲与项目范围 ---------------- */
 
   /**
    * 只看排队输入是否清空，不看 agent.status。
@@ -218,14 +180,7 @@ export function apply(ctx, config = {}) {
    * 再产生下一次 turn/end，于是永远不再评估。
    */
   function inboxIdle(session) {
-    return isInboxEmpty(liveAgent(session.id))
-  }
-
-  /** 所有顶层会话（root agents）。 */
-  function rootAgents() {
-    const agents = ctx.get('agents')
-    if (agents === undefined || typeof agents.roots !== 'function') return []
-    return agents.roots()
+    return isInboxEmpty(host.agent(session.id))
   }
 
   /**
@@ -233,14 +188,14 @@ export function apply(ctx, config = {}) {
    * 拿不到 workspace 时退回「同一个 cwd 的顶层会话」，绝不去等别的项目。
    */
   function projectSessionIds(session) {
-    const workspace = workspaceOf(session)
+    const workspace = host.workspaceOf(session)
     if (workspace !== undefined && Array.isArray(workspace.sessionIds) && workspace.sessionIds.length > 0) {
       return workspace.sessionIds
     }
-    const cwd = identityCwd(session)
+    const cwd = sessionCwd(session)
     if (cwd === '') return [session.id]
-    const ids = rootAgents()
-      .filter((agent) => agent?.session !== undefined && identityCwd(agent.session) === cwd)
+    const ids = host.roots()
+      .filter((agent) => agent?.session !== undefined && sessionCwd(agent.session) === cwd)
       .map((agent) => agent.session.id)
     if (!ids.includes(session.id)) ids.push(session.id)
     return ids
@@ -249,8 +204,8 @@ export function apply(ctx, config = {}) {
   /** 本项目内的顶层 agent 列表（只算本项目，别的项目不参与）。 */
   function projectAgents(session) {
     const ids = new Set(projectSessionIds(session))
-    const scoped = rootAgents().filter((agent) => ids.has(agent?.session?.id))
-    return scoped.length > 0 ? scoped : [liveAgent(session.id)].filter(Boolean)
+    const scoped = host.roots().filter((agent) => ids.has(agent?.session?.id))
+    return scoped.length > 0 ? scoped : [host.agent(session.id)].filter(Boolean)
   }
 
   /**
@@ -276,7 +231,7 @@ export function apply(ctx, config = {}) {
 
   function chainAlive(chain) {
     return chainAliveByAgents(
-      chain.sessions.map((id) => liveAgent(id)),
+      chain.sessions.map((id) => host.agent(id)),
       chain.updatedAt,
       Date.now(),
       CHAIN_GRACE_MS
@@ -289,7 +244,7 @@ export function apply(ctx, config = {}) {
    * 当场标 failed，避免死链永远挡住手动触发。
    */
   function projectRunningChain(session) {
-    const selfId = { workspaceId: workspaceOf(session)?.id, cwd: identityCwd(session) }
+    const selfId = { workspaceId: host.workspaceOf(session)?.id, cwd: sessionCwd(session) }
     const now = Date.now()
     for (const chain of chains.values()) {
       if (chain.status !== 'running') continue
@@ -314,16 +269,14 @@ export function apply(ctx, config = {}) {
    * 不认链状态（链可能已 failed，但子代理还在跑）。
    */
   function projectLiveBusy(session) {
-    const agentsService = ctx.get('agents')
-    if (agentsService === undefined || typeof agentsService.list !== 'function') return []
-    const target = { id: session.id, workspaceId: workspaceOf(session)?.id, cwd: identityCwd(session) }
-    const snapshot = agentsService.list().map((agent) => {
+    const target = { id: session.id, workspaceId: host.workspaceOf(session)?.id, cwd: sessionCwd(session) }
+    const snapshot = host.agentList().map((agent) => {
       const scoped = agent?.session
       return {
         id: scoped?.id,
         status: agent?.status,
-        workspaceId: scoped === undefined ? undefined : workspaceOf(scoped)?.id,
-        cwd: scoped === undefined ? undefined : identityCwd(scoped),
+        workspaceId: scoped === undefined ? undefined : host.workspaceOf(scoped)?.id,
+        cwd: scoped === undefined ? undefined : sessionCwd(scoped),
       }
     })
     return busyAgentsInProject(snapshot, target)
@@ -339,7 +292,7 @@ export function apply(ctx, config = {}) {
     return projectAgents(session).some((agent) => {
       const id = agent?.session?.id
       if (typeof id !== 'string') return false
-      const scoped = sessionsService()?.get(id)
+      const scoped = host.session(id)
       return scoped !== undefined && hasToolCall(scoped)
     })
   }
@@ -378,15 +331,9 @@ export function apply(ctx, config = {}) {
    */
   const projectKeyCache = new Map()
 
-  /** 项目身份用的路径：只取会话自己的 header.cwd，绝不拿 defaultDirectory 兜底。 */
-  function identityCwd(session) {
-    const cwd = session?.header?.cwd
-    return typeof cwd === 'string' ? cwd : ''
-  }
-
   function projectKey(session) {
     const cached = projectKeyCache.get(session.id)
-    const workspaceId = workspaceOf(session)?.id
+    const workspaceId = host.workspaceOf(session)?.id
     if (workspaceId !== undefined) {
       // workspace 一旦可用，就把 key 从 cwd 迁到 workspaceId，并清掉旧 key
       // 下遗留的计时器——否则它会在会话正干活时按旧时间炸掉。
@@ -401,7 +348,7 @@ export function apply(ctx, config = {}) {
       return workspaceId
     }
     if (cached !== undefined) return cached
-    const key = identityCwd(session) || `session:${session.id}`
+    const key = sessionCwd(session) || `session:${session.id}`
     projectKeyCache.set(session.id, key)
     return key
   }
@@ -418,7 +365,7 @@ export function apply(ctx, config = {}) {
     const sessionId = session.id
     const timer = setTimeout(() => {
       projectTimers.delete(key)
-      const live = sessionsService()?.get(sessionId) ?? session
+      const live = host.session(sessionId) ?? session
       void evaluate(live).catch((error) => log(`评估会话 ${sessionId} 失败：${describeError(error)}`))
     }, cfg.idleMs)
     timer.unref?.()
@@ -501,7 +448,7 @@ export function apply(ctx, config = {}) {
     }
     startingProjects.add(key)
     try {
-      const cwd = identityCwd(session)
+      const cwd = sessionCwd(session)
       if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不启动收尾。' }
       const git = await gitClient.info(cwd)
       if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
@@ -534,7 +481,7 @@ export function apply(ctx, config = {}) {
     if (running !== undefined || elsewhere.length > 0) {
       const stage = running !== undefined ? (cfg.stages[running.stageIndex]?.titlePrefix ?? '收尾') : '收尾子代理'
       const text = `${stage} 正在运行，等它结束即可（不用再点）。`
-      log(`手动触发被拦：${text}｜本会话 ws=${workspaceOf(session)?.id ?? '-'} cwd=${identityCwd(session) || '-'}；在跑链 ws=${running?.workspaceId ?? '-'} cwd=${running?.cwd ?? '-'}；其它 running=${elsewhere.map((x) => x.id).join(',') || '-'}`)
+      log(`手动触发被拦：${text}｜本会话 ws=${host.workspaceOf(session)?.id ?? '-'} cwd=${sessionCwd(session) || '-'}；在跑链 ws=${running?.workspaceId ?? '-'} cwd=${running?.cwd ?? '-'}；其它 running=${elsewhere.map((x) => x.id).join(',') || '-'}`)
       return { ok: false, running: true, text }
     }
     const key = projectKey(session)
@@ -543,7 +490,7 @@ export function apply(ctx, config = {}) {
     }
     startingProjects.add(key)
     try {
-      const cwd = identityCwd(session)
+      const cwd = sessionCwd(session)
       if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不触发。' }
       const git = await gitClient.info(cwd)
       const changed = countStatusEntries(git.status)
@@ -567,7 +514,7 @@ export function apply(ctx, config = {}) {
   }
 
   async function evaluate(stale) {
-    const session = sessionsService()?.get(stale.id) ?? stale
+    const session = host.session(stale.id) ?? stale
     if (session.header.origin === 'subagent') return
 
     // 收尾链自己的阶段会话结束后推进下一步；推进不受「全空闲」门禁影响。
@@ -589,8 +536,8 @@ export function apply(ctx, config = {}) {
     const chain = {
       rootId: root.id,
       cwd,
-      workspaceId: workspaceOf(root)?.id,
-      rootTitle: sessionTitle(root),
+      workspaceId: host.workspaceOf(root)?.id,
+      rootTitle: host.title(root),
       stageIndex: 0,
       currentSessionId: '',
       sessions: [],
@@ -621,9 +568,9 @@ export function apply(ctx, config = {}) {
       chain.updatedAt = Date.now()
       persist()
 
-      const parent = liveAgent(chain.rootId)
+      const parent = host.agent(chain.rootId)
       if (parent === undefined) throw new Error(`父会话 ${chain.rootId} 的 agent 已不在线`)
-      const root = sessionsService()?.get(chain.rootId)
+      const root = host.session(chain.rootId)
       const stage = cfg.stages[stageIndex]
       const abort = new AbortController()
       aborts.set(chain.rootId, abort)
@@ -635,7 +582,7 @@ export function apply(ctx, config = {}) {
         cwd: chain.cwd,
         maxDepth: 1,
       }
-      const preset = root === undefined ? undefined : selectedPreset(root)
+      const preset = root === undefined ? undefined : host.preset(root)
       if (preset !== undefined && preset !== '') request.agentPreset = preset
       if (cfg.subagent.agentOptions !== null) request.agentOptions = cfg.subagent.agentOptions
 
@@ -687,9 +634,9 @@ export function apply(ctx, config = {}) {
   /** 把人格的决定发回同一个子代理，等它这一轮跑完。 */
   async function decideAndContinue(chain, childId, stage, summary, signal) {
     const subagents = ctx.get('subagents')
-    const parent = liveAgent(chain.rootId)
+    const parent = host.agent(chain.rootId)
     if (subagents === undefined || parent === undefined) throw new Error('父会话或 subagents 不可用')
-    const session = sessionsService()?.get(childId) ?? sessionsService()?.get(chain.rootId)
+    const session = host.session(childId) ?? host.session(chain.rootId)
     const decision = await persona.decide(stage, summary, session)
     if (decision === '') throw new Error('人格没有给出决定')
     // 台账：子代理卡在哪里、人格拍了什么板，供事后复盘。
@@ -739,10 +686,10 @@ export function apply(ctx, config = {}) {
   async function createStageSession(chain) {
     const controller = ctx.get('sessionController')
     if (controller === undefined) throw new Error('缺少 sessionController 服务')
-    const root = sessionsService()?.get(chain.rootId)
+    const root = host.session(chain.rootId)
     const stage = cfg.stages[chain.stageIndex]
     if (stage === undefined) throw new Error(`阶段 ${chain.stageIndex} 不存在`)
-    const agentPreset = root === undefined ? undefined : selectedPreset(root)
+    const agentPreset = root === undefined ? undefined : host.preset(root)
 
     const request = chain.workspaceId !== undefined && chain.workspaceId !== ''
       ? { workspaceId: chain.workspaceId, ...(agentPreset === undefined ? {} : { agentPreset }) }
@@ -755,7 +702,7 @@ export function apply(ctx, config = {}) {
     persist()
 
     try {
-      const title = stageTitle(stage, chain.rootTitle || (root === undefined ? '' : sessionTitle(root)))
+      const title = stageTitle(stage, chain.rootTitle || (root === undefined ? '' : host.title(root)))
       await controller.rename({ sessionId: created.sessionId, title })
     } catch (error) {
       log(`收尾会话命名失败：${describeError(error)}`)
@@ -890,12 +837,7 @@ export function apply(ctx, config = {}) {
         answers: answer.answers,
       })
       // 日志里再写一行可读摘要，方便直接 tail。
-      const readable = answer.answers
-        .map((item) => {
-          const question = request.questions.find((entry) => entry.id === item.id)
-          return `${question?.header ?? item.id} → ${answerDisplay(item)}`
-        })
-        .join('；')
+      const readable = answerSummary(request.questions, answer.answers)
       log(`人格代答明细：${readable}`)
       return answer
     } catch (error) {
@@ -952,7 +894,7 @@ export function apply(ctx, config = {}) {
             return jsonResponse({ ok: false, error: 'bad request' }, 400)
           }
           const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
-          const session = sessionId === '' ? undefined : sessionsService()?.get(sessionId)
+          const session = sessionId === '' ? undefined : host.session(sessionId)
           if (session === undefined) return jsonResponse({ ok: false, error: 'unknown session' }, 404)
           const result = await manualStart(session)
           log(`HTTP 手动触发 session=${sessionId}：${result.ok ? '已启动' : '未启动'} —— ${result.text}`)
