@@ -1,9 +1,9 @@
 /**
- * 收尾流水线的工作区黑名单配置页（插件行的「配置」）。
+ * 工作区会话自动收尾的配置页（设置与插件行的「配置」共用）。
  *
  * 工作区列表直接订阅 DSH 自己的实时工作区流（ctx.workspaces.list），所以新增、
  * 改名、删除都会立刻反映，不维护第二份副本。每个开关的读写走 Host 的
- * `/api/finish-line.blacklist`，Host 落盘后立即在自动收尾判定里生效。
+ * `/api/finish-line.activation`，Host 落盘后立即在自动收尾判定里生效。
  */
 
 window.__ModuleLoader__.load({
@@ -12,60 +12,75 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
-    const BLACKLIST_PATH = '/api/finish-line.blacklist'
+    const ACTIVATION_PATH = '/api/finish-line.activation'
     const NS = 'finishLine'
     const ROW_KEY = 'dsh-finish-line#finish-line'
     const SECTION_ID = 'finish-line'
 
     /**
-     * 读写黑名单的统一请求：校验接口信封，返回最新路径列表。
+     * 读写激活状态的统一请求：校验接口信封，返回最新未激活路径列表。
      * 失败由调用方按场景决定提示读取失败还是保存失败。
      */
-    async function requestBlacklist(options) {
-      const response = await fetch(BLACKLIST_PATH, options)
+    async function requestActivation(options) {
+      const response = await fetch(ACTIVATION_PATH, options)
       const data = await response.json().catch(() => null)
       if (!response.ok || data === null || data.ok !== true) {
         throw new Error(data !== null && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
       }
-      return Array.isArray(data.paths) ? data.paths : []
+      return Array.isArray(data.inactive) ? data.inactive : []
+    }
+
+    /** 订阅任意带 getSnapshot/subscribe 的外部 store，返回当前快照。 */
+    function useStore(store) {
+      const [snapshot, setSnapshot] = React.useState(() => store.getSnapshot())
+      React.useEffect(() => {
+        const update = () => setSnapshot(store.getSnapshot())
+        update()
+        return store.subscribe(update)
+      }, [store])
+      return snapshot
     }
 
     const zh = {
-      summary: '工作区黑名单：开关打开的工作区不会自动收尾',
-      navLabel: '收尾黑名单',
-      intro: '打开开关的工作区不会自动启动收尾。列表实时取自 DSH：新增、改名、删除会立刻反映；开关保存后立即生效。',
-      workspacesTitle: 'DSH 的工作区',
+      pageTitle: '工作区会话自动收尾',
+      summary: '默认所有工作区都激活自动收尾，可逐个关闭。',
+      intro: '工作区会话结束并满足触发条件后，自动串行执行「组件化整理」与「批判提交」。下面列出 DSH 的全部工作区，默认全部激活自动收尾；关闭开关的工作区不会自动启动收尾。列表实时更新，开关保存后立即生效。',
       workspacesLoading: '正在读取工作区…',
       empty: 'DSH 里还没有工作区。',
-      loadingBlacklist: '正在读取黑名单…',
-      blocked: '已拉黑',
-      allowed: '自动收尾',
-      toggleLabel: '自动收尾黑名单',
-      loadFailed: '读取黑名单失败，请重试。',
+      loadingActivation: '正在读取工作区激活状态…',
+      activated: '已激活',
+      inactive: '未激活',
+      toggleLabel: '自动收尾激活',
+      loadFailed: '读取工作区激活状态失败，请重试。',
       saveFailed: '保存失败，请重试。',
       retry: '重试',
-      manualNote: '手动 /finish 不受黑名单影响。',
-      staleTitle: '已不在 DSH 工作区列表中的记录（关掉开关即可移除）',
+      manualNote: '手动 /finish 不受这里的开关影响。',
+      staleTitle: '已不在 DSH 工作区列表中的停用记录（打开开关即可恢复）',
       staleItemTitle: '已删除的工作区',
+      toastActivated: '已激活「{name}」的自动收尾，已生效',
+      toastDeactivated: '已停用「{name}」的自动收尾，已生效',
+      toastSaveFailed: '「{name}」的自动收尾状态保存失败，未生效',
     }
 
     const en = {
-      summary: 'Workspace blacklist: switched-on workspaces never auto-finish',
-      navLabel: 'Auto-finish blacklist',
-      intro: 'Workspaces switched on here never start the finish line automatically. The list follows DSH live: additions, renames, and deletions appear at once, and a switch takes effect as soon as it is saved.',
-      workspacesTitle: 'DSH workspaces',
+      pageTitle: 'Workspace session auto-finish',
+      summary: 'All workspaces auto-finish by default; switch individual workspaces off here.',
+      intro: 'When a workspace\'s sessions finish and the trigger conditions hold, the plugin runs the refactor and critical-commit steps in series. The list below shows every DSH workspace; all are active for auto-finish by default. Switch one off to stop automatic finishing for it. The list follows DSH live, and a switch takes effect as soon as it is saved.',
       workspacesLoading: 'Reading workspaces…',
       empty: 'DSH has no workspaces yet.',
-      loadingBlacklist: 'Reading the blacklist…',
-      blocked: 'Excluded',
-      allowed: 'Auto-finish',
-      toggleLabel: 'Auto-finish blacklist',
-      loadFailed: 'Could not read the blacklist. Try again.',
+      loadingActivation: 'Reading workspace activation…',
+      activated: 'Active',
+      inactive: 'Inactive',
+      toggleLabel: 'Auto-finish activation',
+      loadFailed: 'Could not read workspace activation. Try again.',
       saveFailed: 'Could not save. Try again.',
       retry: 'Retry',
-      manualNote: 'A manual /finish is not affected by the blacklist.',
-      staleTitle: 'Entries no longer in the DSH workspace list (switch off to remove)',
+      manualNote: 'A manual /finish is not affected by these switches.',
+      staleTitle: 'Inactive entries no longer in the DSH workspace list (switch on to restore)',
       staleItemTitle: 'Deleted workspace',
+      toastActivated: 'Auto-finish activated for {name} — applied',
+      toastDeactivated: 'Auto-finish deactivated for {name} — applied',
+      toastSaveFailed: 'Could not change auto-finish for {name} — not applied',
     }
 
     const listStyle = {
@@ -136,7 +151,105 @@ window.__ModuleLoader__.load({
       }, h('span', { style: thumbStyle(checked) }))
     }
 
-    function WorkspaceRow({ title, path, blocked, saving, t, onToggle }) {
+    const TOAST_MS = 4000
+    const toastCss = `
+      .fl-toast {
+        position: fixed;
+        top: 40px;
+        left: 50%;
+        z-index: 1200;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: max-content;
+        max-width: min(640px, calc(100vw - 48px));
+        padding: 12px 16px;
+        border-radius: var(--dsw-radius-lg, 12px);
+        background: var(--dsw-alias-toast-bg, var(--dsw-alias-label-primary));
+        color: var(--dsw-alias-toast-label, var(--dsw-alias-bg-base));
+        font-size: 14px;
+        line-height: 22px;
+        box-shadow: var(--dsw-shadow-lv3, 0 8px 24px rgba(0, 0, 0, 0.25));
+        transform: translateX(-50%);
+        animation: fl-toast-in 160ms ease-out;
+      }
+      .fl-toast-icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 18px;
+        height: 18px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--dsw-alias-state-success-primary, #22c55e);
+      }
+      .fl-toast-icon.error {
+        color: var(--dsw-alias-state-error-primary, #ef4444);
+      }
+      .fl-toast-text { min-width: 0; }
+      @keyframes fl-toast-in {
+        from { opacity: 0; transform: translate(-50%, -6px); }
+        to { opacity: 1; transform: translate(-50%, 0); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .fl-toast { animation: none; }
+      }
+    `
+
+    function createToastStore() {
+      let current = null
+      let sequence = 0
+      const listeners = new Set()
+      const publish = () => {
+        for (const listener of [...listeners]) listener()
+      }
+      return {
+        getSnapshot: () => current,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        show({ text, tone }) {
+          sequence += 1
+          current = { id: sequence, text, tone: tone === 'error' ? 'error' : 'success' }
+          publish()
+        },
+        dismiss(id) {
+          if (current === null || current.id !== id) return
+          current = null
+          publish()
+        },
+      }
+    }
+
+    function ToastHost(props) {
+      const { toast } = props
+      const current = useStore(toast)
+      React.useEffect(() => {
+        if (current === null) return undefined
+        const timer = setTimeout(() => { toast.dismiss(current.id) }, TOAST_MS)
+        return () => clearTimeout(timer)
+      }, [current?.id, toast])
+      return h(React.Fragment, null,
+        h('style', { key: 'style' }, toastCss),
+        current === null
+          ? null
+          : h('div', {
+            key: current.id,
+            className: 'fl-toast',
+            role: current.tone === 'error' ? 'alert' : 'status',
+          },
+          h('span', {
+            className: `fl-toast-icon${current.tone === 'error' ? ' error' : ''}`,
+            'aria-hidden': true,
+          }, current.tone === 'error' ? '!' : '✓'),
+          h('span', { className: 'fl-toast-text' }, current.text),
+          ),
+      )
+    }
+
+    function WorkspaceRow({ title, path, active, saving, t, onToggle }) {
       return h('div', { style: rowStyle, 'data-finish-line-workspace': path },
         h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' } },
           h('div', {
@@ -151,36 +264,29 @@ window.__ModuleLoader__.load({
           h('div', { style: { ...mutedText, overflowWrap: 'anywhere' } }, path),
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flex: '0 0 auto' } },
-          h('span', { style: mutedText }, blocked ? t('blocked') : t('allowed')),
+          h('span', { style: mutedText }, active ? t('activated') : t('inactive')),
           h(Switch, {
-            checked: blocked,
+            checked: active,
             disabled: saving,
             label: `${t('toggleLabel')} ${title}`,
             title: path,
-            onChange: (next) => onToggle(path, next),
+            onChange: (next) => onToggle(path, next, title),
           }),
         ),
       )
     }
 
     function Settings(props) {
-      const { t, view, workspaces } = props
-      const [snapshot, setSnapshot] = React.useState(() => workspaces.list.getSnapshot())
-      const [paths, setPaths] = React.useState([])
+      const { t, view, workspaces, toast, showPageTitle } = props
+      const snapshot = useStore(workspaces.list)
+      const [inactive, setInactive] = React.useState([])
       const [loaded, setLoaded] = React.useState(false)
       const [error, setError] = React.useState('')
       const [saving, setSaving] = React.useState(() => new Set())
 
-      React.useEffect(() => {
-        const source = workspaces.list
-        const update = () => setSnapshot(source.getSnapshot())
-        update()
-        return source.subscribe(update)
-      }, [workspaces])
-
       const load = React.useCallback(async () => {
         try {
-          setPaths(await requestBlacklist({ headers: { accept: 'application/json' } }))
+          setInactive(await requestActivation({ headers: { accept: 'application/json' } }))
           setError('')
         } catch {
           setError('loadFailed')
@@ -193,21 +299,27 @@ window.__ModuleLoader__.load({
         void load()
       }, [load])
 
-      const toggle = React.useCallback(async (workspacePath, next) => {
+      const toggle = React.useCallback(async (workspacePath, next, title) => {
+        const label = typeof title === 'string' && title !== '' ? title : workspacePath
         setSaving((previous) => {
           const copy = new Set(previous)
           copy.add(workspacePath)
           return copy
         })
         try {
-          setPaths(await requestBlacklist({
+          setInactive(await requestActivation({
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ path: workspacePath, blocked: next }),
+            body: JSON.stringify({ path: workspacePath, active: next }),
           }))
           setError('')
+          toast.show({
+            text: t(next ? 'toastActivated' : 'toastDeactivated', { name: label }),
+            tone: 'success',
+          })
         } catch {
           setError('saveFailed')
+          toast.show({ text: t('toastSaveFailed', { name: label }), tone: 'error' })
         } finally {
           setSaving((previous) => {
             const copy = new Set(previous)
@@ -215,29 +327,30 @@ window.__ModuleLoader__.load({
             return copy
           })
         }
-      }, [])
+      }, [t, toast])
 
       if (view === 'summary') return h('span', null, t('summary'))
 
       const items = Array.isArray(snapshot?.items) ? snapshot.items : []
-      const blockedPaths = new Set(paths)
+      const inactiveSet = new Set(inactive)
       const currentPaths = new Set(items.map((item) => item.path))
-      const stalePaths = paths.filter((itemPath) => !currentPaths.has(itemPath))
+      const stalePaths = inactive.filter((itemPath) => !currentPaths.has(itemPath))
       const workspacesReady = snapshot?.phase === 'ready'
       const busy = saving.size > 0
+      const pageTitle = showPageTitle === true
+        ? h('div', {
+          style: {
+            fontSize: '15px',
+            fontWeight: 600,
+            lineHeight: '1.5',
+            color: 'var(--dsw-alias-label-primary)',
+          },
+        }, t('pageTitle'))
+        : null
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '760px' } },
+        pageTitle,
         h('p', { style: { ...mutedText, fontSize: '13px', lineHeight: '1.6' } }, t('intro')),
-        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: '8px' } },
-          h('span', {
-            style: {
-              fontSize: '13px',
-              fontWeight: 500,
-              color: 'var(--dsw-alias-label-primary)',
-            },
-          }, t('workspacesTitle')),
-          h('span', { style: mutedText }, String(items.length)),
-        ),
         !workspacesReady && items.length === 0
           ? h('p', { style: mutedText }, t('workspacesLoading'))
           : null,
@@ -249,13 +362,13 @@ window.__ModuleLoader__.load({
             key: workspace.workspaceId,
             title: workspace.title || workspace.path,
             path: workspace.path,
-            blocked: blockedPaths.has(workspace.path),
+            active: !inactiveSet.has(workspace.path),
             saving: !loaded || busy,
             t,
             onToggle: toggle,
           })))
           : null,
-        !loaded ? h('p', { style: mutedText }, t('loadingBlacklist')) : null,
+        !loaded ? h('p', { style: mutedText }, t('loadingActivation')) : null,
         error !== ''
           ? h('div', {
             role: 'alert',
@@ -299,7 +412,7 @@ window.__ModuleLoader__.load({
               key: itemPath,
               title: t('staleItemTitle'),
               path: itemPath,
-              blocked: true,
+              active: false,
               saving: !loaded || busy,
               t,
               onToggle: toggle,
@@ -313,8 +426,15 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'workspaces'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'finish-line: blacklist locale')
-        const injected = { workspaces: ctx.workspaces }
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'finish-line: activation locale')
+        const toast = createToastStore()
+        const injected = { workspaces: ctx.workspaces, toast }
+        const sectionInjected = { workspaces: ctx.workspaces, toast, showPageTitle: true }
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'finish-line-toast',
+          inject: () => ({ toast }),
+        }, ToastHost))
         ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
           key: ROW_KEY,
@@ -326,9 +446,9 @@ window.__ModuleLoader__.load({
           name: 'settings.section',
           id: SECTION_ID,
           order: 22,
-          label: () => ctx.locale.bind(NS)('navLabel'),
+          label: () => ctx.locale.bind(NS)('pageTitle'),
           locale: NS,
-          inject: () => injected,
+          inject: () => sectionInjected,
         }, Settings))
       },
     }

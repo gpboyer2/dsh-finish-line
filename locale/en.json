@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Finish Line",
-    "description": "After a task session ends and its queued input is drained, runs the refactor and commit steps in series, as a subagent or a fresh session. Blacklist workspaces in Settings → Auto-finish blacklist or on the plugin configuration page to skip automatic finishing."
+    "title": "Workspace session auto-finish",
+    "description": "After a workspace's sessions finish and queued input is drained, runs the refactor and commit steps in series, as a subagent or a fresh session. Switch auto-finish on or off per workspace in Settings → Workspace session auto-finish; all are active by default."
   }
 }

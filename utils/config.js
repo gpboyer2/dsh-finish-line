@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 /** 插件根目录（utils/ 的上一级；人格产物随仓库分发，装上就在）。 */
 const PLUGIN_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
-/** 本机 DSH 数据目录：日志、决策台账、黑名单默认都落在这里。 */
+/** 本机 DSH 数据目录：日志、决策台账、激活状态默认都落在这里。 */
 const DSH_HOME = path.join(os.homedir(), '.dsh')
 
 export function clampNumber(value, min, max, fallback) {
@@ -92,10 +92,10 @@ export const DEFAULTS = {
    */
   decisionsFile: path.join(DSH_HOME, 'finish-line.decisions.jsonl'),
   /**
-   * 自动收尾的工作区黑名单。由插件配置页逐项开关写入；只影响自动触发，
-   * 手动 `/finish` 不受影响。
+   * 自动收尾的工作区激活状态。默认全部激活；这里只保存“未激活”的例外。
+   * 由设置页 / 插件配置页逐项开关写入；只影响自动触发，手动 `/finish` 不受影响。
    */
-  blacklistFile: path.join(DSH_HOME, 'finish-line.blacklist.json'),
+  activationFile: path.join(DSH_HOME, 'finish-line.activation.json'),
 }
 
 /** 校验并合并默认配置（导出便于单测）。 */
@@ -136,6 +136,6 @@ export function resolveConfig(config = {}) {
     },
     logFile: nonEmptyString(merged.logFile, DEFAULTS.logFile),
     decisionsFile: nonEmptyString(merged.decisionsFile, DEFAULTS.decisionsFile),
-    blacklistFile: nonEmptyString(merged.blacklistFile, DEFAULTS.blacklistFile),
+    activationFile: nonEmptyString(merged.activationFile, DEFAULTS.activationFile),
   }
 }

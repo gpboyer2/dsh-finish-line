@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { apply, BLACKLIST_PATH, DEFAULTS, FINISH_COMMAND } from '../index.js'
+import { apply, ACTIVATION_PATH, DEFAULTS, FINISH_COMMAND } from '../index.js'
 
 function waitFor(check, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
@@ -253,8 +253,8 @@ test('dryRun：/finish 对两种执行器都只写判定，不建会话也不启
   }
 })
 
-test('工作区黑名单：自动触发跳过并写日志，手动 /finish 仍然可用', async (context) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-blacklist-flow-'))
+test('工作区激活：默认全部激活，关闭后自动跳过，手动 /finish 仍然可用', async (context) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-activation-flow-'))
   const repo = path.join(base, 'repo')
   const profile = path.join(base, 'profile')
   const previousProfileDir = process.env.DSH_PROFILE_DIR
@@ -267,7 +267,7 @@ test('工作区黑名单：自动触发跳过并写日志，手动 /finish 仍�
   fs.writeFileSync(path.join(repo, 'dirty.txt'), 'dirty\n')
   process.env.DSH_PROFILE_DIR = profile
 
-  const blacklistFile = path.join(profile, 'finish-line.blacklist.json')
+  const activationFile = path.join(profile, 'finish-line.activation.json')
   const host = fakeHost(repo)
   const logFile = path.join(profile, 'finish-line.log')
   try {
@@ -275,23 +275,23 @@ test('工作区黑名单：自动触发跳过并写日志，手动 /finish 仍�
       idleMs: 30000,
       logFile,
       decisionsFile: path.join(profile, 'decisions.jsonl'),
-      blacklistFile,
+      activationFile,
     })
 
-    const route = host.routes.get(BLACKLIST_PATH)
-    assert.ok(route, '黑名单接口应已注册')
+    const route = host.routes.get(ACTIVATION_PATH)
+    assert.ok(route, '激活状态接口应已注册')
     const getEmpty = await route.fetch({ method: 'GET' })
-    assert.deepEqual((await getEmpty.json()).paths, [])
-    const blocked = await route.fetch({
+    assert.deepEqual((await getEmpty.json()).inactive, [], '没有停用记录时全部工作区默认激活')
+    const deactivated = await route.fetch({
       method: 'POST',
-      json: async () => ({ path: repo, blocked: true }),
+      json: async () => ({ path: repo, active: false }),
     })
-    const blockedBody = await blocked.json()
-    assert.equal(blockedBody.ok, true)
-    assert.equal(blockedBody.paths.length, 1)
-    assert.deepEqual(JSON.parse(fs.readFileSync(blacklistFile, 'utf8')).paths, blockedBody.paths)
-    const getBlocked = await route.fetch({ method: 'GET' })
-    assert.deepEqual((await getBlocked.json()).paths, blockedBody.paths)
+    const deactivatedBody = await deactivated.json()
+    assert.equal(deactivatedBody.ok, true)
+    assert.equal(deactivatedBody.inactive.length, 1)
+    assert.deepEqual(JSON.parse(fs.readFileSync(activationFile, 'utf8')).inactive, deactivatedBody.inactive)
+    const getDeactivated = await route.fetch({ method: 'GET' })
+    assert.deepEqual((await getDeactivated.json()).inactive, deactivatedBody.inactive)
 
     const rootAgent = host.agents.get('root-1')
     rootAgent.status = 'idle'
@@ -301,18 +301,72 @@ test('工作区黑名单：自动触发跳过并写日志，手动 /finish 仍�
     context.mock.timers.tick(30000)
     context.mock.timers.reset()
 
-    await waitFor(() => fs.readFileSync(logFile, 'utf8').includes('黑名单'))
-    assert.match(fs.readFileSync(logFile, 'utf8'), /不启动收尾：工作区「.+」在收尾黑名单中/)
-    assert.equal(host.requests.length, 0, '黑名单工作区不应自动开收尾会话')
+    await waitFor(() => fs.readFileSync(logFile, 'utf8').includes('未激活自动收尾'))
+    assert.match(fs.readFileSync(logFile, 'utf8'), /不启动收尾：工作区「.+」未激活自动收尾/)
+    assert.equal(host.requests.length, 0, '未激活的工作区不应自动开收尾会话')
     assert.equal(host.prompts.length, 0)
 
     const command = host.commands.get(FINISH_COMMAND)
     const result = await command.handler({ agent: host.root.agent, rawInput: '' })
     assert.equal(result.kind, 'success', result.text)
-    assert.equal(host.requests.length, 1, '手动 /finish 不受黑名单限制')
+    assert.equal(host.requests.length, 1, '手动 /finish 不受激活开关限制')
     assert.equal(host.prompts.length, 1)
   } finally {
     context.mock.timers.reset()
+    for (const cleanup of host.effects) cleanup()
+    if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
+    else process.env.DSH_PROFILE_DIR = previousProfileDir
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('重启恢复：会话执行器最后一步仍在跑时不误标 failed，阶段结束后收口 done', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-resume-'))
+  const profile = path.join(base, 'profile')
+  const previousProfileDir = process.env.DSH_PROFILE_DIR
+  fs.mkdirSync(profile, { recursive: true })
+  process.env.DSH_PROFILE_DIR = profile
+
+  const host = fakeHost(base)
+  const stageSession = { id: 'stage-1', header: { cwd: base }, events: [] }
+  const stageAgent = { id: 'stage-1', session: stageSession, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  host.sessions.set('stage-1', stageSession)
+  host.agents.set('stage-1', stageAgent)
+  const now = Date.now()
+  fs.writeFileSync(path.join(profile, 'finish-line.state.json'), JSON.stringify({
+    version: 1,
+    chains: {
+      'root-1': {
+        rootId: 'root-1',
+        cwd: base,
+        stageIndex: 1,
+        currentSessionId: 'stage-1',
+        sessions: ['stage-1'],
+        status: 'running',
+        startedAt: now,
+        updatedAt: now,
+        workAt: now,
+      },
+    },
+  }))
+  const logFile = path.join(profile, 'finish-line.log')
+  try {
+    apply(host.ctx, {
+      logFile,
+      decisionsFile: path.join(profile, 'decisions.jsonl'),
+      activationFile: path.join(profile, 'finish-line.activation.json'),
+    })
+    const log = fs.readFileSync(logFile, 'utf8')
+    assert.match(log, /在最后一步仍有会话，继续等待其结束/)
+    assert.doesNotMatch(log, /已中断，标记为 failed/)
+
+    stageAgent.status = 'idle'
+    host.emit(stageSession, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await waitFor(() => {
+      const state = JSON.parse(fs.readFileSync(path.join(profile, 'finish-line.state.json'), 'utf8'))
+      return state.chains['root-1']?.status === 'done'
+    })
+  } finally {
     for (const cleanup of host.effects) cleanup()
     if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
     else process.env.DSH_PROFILE_DIR = previousProfileDir

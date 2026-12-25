@@ -1,5 +1,5 @@
 /**
- * dsh-finish-line —— 任务会话结束后的「收尾流水线」
+ * dsh-finish-line —— 「工作区会话自动收尾」
  *
  * 用户的一个任务（干活）结束后，本插件自动串行跑两个收尾步骤：
  *   ① 组件化整理（把公共函数收进 utils，按模块化举一反三）
@@ -34,16 +34,16 @@
  *   - 任务会话本身绝不干预：那里 AI 提问就挂着等人（阻塞式提问时 turn 不会
  *     结束，链也不会启动）。
  *   - plan-review（计划审批）不代答，宁可挂住；代答失败一律 next() 交回真人。
- *   - 工作区黑名单只拦自动触发：配置页实时列出 DSH 全部工作区，开关打开
- *     的工作区不自动起链；手动 `/finish` 与 HTTP 触发照常。
+ *   - 工作区默认全部激活自动收尾：设置页实时列出 DSH 全部工作区，关掉开关
+ *     的工作区自动跳过；手动 `/finish` 与 HTTP 触发照常。
  *
  * 本文件只做插件装配与流程编排；公共函数按职责拆在 utils/ 下：
  *   utils/config.js    配置默认值与校验
- *   utils/blacklist.js 工作区黑名单（规范路径匹配、原子落盘、热读取）
- *   utils/file.js      原子写文本 / JSON、读取 JSON 文件
+ *   utils/activation.js 工作区激活状态（默认激活、停用记录、热读取）
+ *   utils/file.js      路径规范化、原子写文本 / JSON、读取 JSON 文件、热读 JSON 仓库
  *   utils/stage.js     步骤标题与首条提示词
  *   utils/questions.js 提问裁剪、答案校验/解析、代答展示、信号检测
- *   utils/session.js   agent / 项目 / 链的纯判定
+ *   utils/session.js   agent / 项目 / 链的纯判定（空闲、存活、重启接管）
  *   utils/host.js      宿主服务访问（会话、agent、工作区、投影、置顶）
  *   utils/subagent.js  子代理启动入参（宿主契约）
  *   utils/text.js      会话事件与子代理结果的文本提取
@@ -51,7 +51,7 @@
  *   utils/state.js     日志、决策台账、链状态落盘
  *   utils/persona.js   蒸馏人格组件（读人格、调宿主默认模型拍板/代答）
  *   utils/http.js      JSON 响应、请求体读取、路由注册
- *   utils/routes.js    HTTP 接口（手动触发、工作区黑名单配置）
+ *   utils/routes.js    HTTP 接口（手动触发、工作区激活开关）
  *   utils/errors.js    错误文本
  *
  * 只用 ctx 注入的宿主服务与 Node 内置模块，link 安装最稳。
@@ -61,7 +61,7 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { createBlacklistStore } from './utils/blacklist.js'
+import { createActivationStore } from './utils/activation.js'
 import { DEFAULTS, resolveConfig } from './utils/config.js'
 import { describeError } from './utils/errors.js'
 import { countStatusEntries, createGit } from './utils/git.js'
@@ -73,10 +73,11 @@ import {
   needsDecision,
   questionsForModel,
 } from './utils/questions.js'
-import { BLACKLIST_PATH, TRIGGER_PATH, registerRoutes } from './utils/routes.js'
+import { ACTIVATION_PATH, TRIGGER_PATH, registerRoutes } from './utils/routes.js'
 import {
   allIdle,
   busyAgentsInProject,
+  canResumeRunningChain,
   chainAliveByAgents,
   chainCoversCurrentWork,
   isAgentIdle,
@@ -104,7 +105,7 @@ const SOURCE_KIND = `plugin:${name}`
 export const FINISH_COMMAND = 'finish'
 
 /** 兼容导出：路由常量定义在 utils/routes.js。 */
-export { BLACKLIST_PATH, TRIGGER_PATH }
+export { ACTIVATION_PATH, TRIGGER_PATH }
 
 /* ------------------------------------------------------------------ *
  * 兼容导出：公共函数已迁入 utils/，这里保留原有导出面
@@ -168,7 +169,7 @@ export function apply(ctx, config = {}) {
   const persist = stateStore.persist
   const persona = createPersonaClient({ ctx, cfg, log, sourceKind: SOURCE_KIND })
   const gitClient = createGit({ timeoutMs: cfg.gitTimeoutMs })
-  const blacklist = createBlacklistStore({ file: cfg.blacklistFile, log })
+  const workspaceActivation = createActivationStore({ file: cfg.activationFile, log })
 
   /** 链状态落盘并记一行日志（done / failed 的收口统一走这里）。 */
   function settleChain(chain, status, message) {
@@ -399,19 +400,19 @@ export function apply(ctx, config = {}) {
 
   /**
    * 尝试启动自动收尾链（只由静默期到期触发；手动 `/finish` 与 HTTP 走 manualStart）。
-   * 黑名单命中、门禁不全满足或项目内有活时一律不启动。
+   * 工作区未激活、门禁不全满足或项目内有活时一律不启动。
    * 「本项目已有链在跑 / 还有会话在跑」一律拒绝，保证全项目只有一条收尾。
    * @param {object} session 发起会话
    * @returns {Promise<{ok: boolean, text: string, busy?: boolean}>}
    */
   async function tryStartChain(session) {
-    // 工作区黑名单只拦自动触发；手动 /finish 与 HTTP 触发走 manualStart，
-    // 不受这里影响。每次判定都重新读盘，开关打开后立即生效。
+    // 未激活的工作区只拦自动触发；手动 /finish 与 HTTP 触发走 manualStart，
+    // 不受这里影响。每次判定都重新读盘，开关保存后立即生效。
     const workspace = host.workspaceOf(session)
     const cwd = sessionCwd(session)
-    if (blacklist.blocked([workspace?.path, cwd])) {
+    if (!workspaceActivation.isActive([workspace?.path, cwd])) {
       const label = workspace?.title || workspace?.path || cwd
-      return { ok: false, text: `工作区「${label}」在收尾黑名单中，不启动自动收尾。` }
+      return { ok: false, text: `工作区「${label}」未激活自动收尾，不启动。` }
     }
 
     // 该会话上一条已结束（done / failed）的旧链：同一轮工作只收尾一次。
@@ -897,25 +898,38 @@ export function apply(ctx, config = {}) {
 
   // 手动入口二：HTTP 路由，由 utils/routes.js 组件统一注册。
   ctx.inject(['connection'], (child) => {
-    registerRoutes({ child, host, blacklist, manualStart, log })
+    registerRoutes({ child, host, activation: workspaceActivation, manualStart, log })
   })
 
   ctx.effect(() => {
     loadState()
-    blacklist.load()
-    // 重启后恢复出来的 running 链一定是断的：进程内 spawn 的子代理已随进程
-    // 消失，activation 的 Promise 也丢了，永远不会再推进。直接标 failed，
-    // 否则它会一直冒充「正在运行」，挡住手动触发。
+    workspaceActivation.load()
+    // 重启后恢复出来的 running 链大多是断的：进程内 spawn 的子代理已随进程
+    // 消失，activation 的 Promise 也丢了。但会话执行器跑到最后一步、阶段
+    // 会话仍在时，继续接管它——等它结束就能收口，热重载也不会误标 failed。
     let restoredDead = 0
     for (const chain of chains.values()) {
       if (chain.status !== 'running') continue
+      const stageSession = host.session(chain.currentSessionId)
+      const stageAgent = host.agent(chain.currentSessionId)
+      const resume = canResumeRunningChain(chain, {
+        executor: cfg.executor,
+        stageCount: cfg.stages.length,
+        hasStageSession: stageSession !== undefined,
+        hasStageAgent: stageAgent !== undefined,
+      })
+      if (resume) {
+        log(`重启后恢复的收尾链 ${chain.rootId} 在最后一步仍有会话，继续等待其结束`)
+        if (isAgentIdle(stageAgent)) scheduleImmediate(stageSession)
+        continue
+      }
       chain.status = 'failed'
       chain.updatedAt = Date.now()
       restoredDead += 1
       log(`重启后恢复的收尾链 ${chain.rootId} 已中断，标记为 failed`)
     }
     if (restoredDead > 0) persist()
-    log(`已启用（executor=${cfg.executor}，静默 ${Math.round(cfg.idleMs / 60000)} 分钟无动静才收尾，persona=${cfg.persona.file}，dryRun=${cfg.dryRun}，黑名单 ${blacklist.list().length} 个工作区）`)
+    log(`已启用（executor=${cfg.executor}，静默 ${Math.round(cfg.idleMs / 60000)} 分钟无动静才收尾，persona=${cfg.persona.file}，dryRun=${cfg.dryRun}）`)
     return () => {
       for (const entry of projectTimers.values()) clearTimeout(entry.timer)
       projectTimers.clear()
