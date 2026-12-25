@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { apply, DEFAULTS, FINISH_COMMAND } from '../index.js'
+import { apply, BLACKLIST_PATH, DEFAULTS, FINISH_COMMAND } from '../index.js'
 
 function waitFor(check, timeoutMs = 2000) {
   return new Promise((resolve, reject) => {
@@ -27,6 +27,7 @@ function fakeHost(cwd) {
   const sessions = new Map()
   const agents = new Map()
   const handlers = new Map()
+  const routes = new Map()
   const commands = new Map()
   const effects = []
   const requests = []
@@ -113,7 +114,9 @@ function fakeHost(cwd) {
         },
         connection: {
           fetch: {
-            register() {},
+            register(route) {
+              routes.set(route.path, route)
+            },
           },
         },
       })
@@ -128,7 +131,7 @@ function fakeHost(cwd) {
     for (const handler of handlers.get('session/event') ?? []) handler(session, event)
   }
 
-  return { ctx, root, sessions, agents, commands, requests, prompts, renames, subagentCalls, pinned, effects, emit }
+  return { ctx, root, sessions, agents, commands, routes, requests, prompts, renames, subagentCalls, pinned, effects, emit }
 }
 
 test('默认执行器 session：/finish 串行打开两个新会话，前一个结束后才开下一个', async () => {
@@ -247,5 +250,72 @@ test('dryRun：/finish 对两种执行器都只写判定，不建会话也不启
       else process.env.DSH_PROFILE_DIR = previousProfileDir
       fs.rmSync(base, { recursive: true, force: true })
     }
+  }
+})
+
+test('工作区黑名单：自动触发跳过并写日志，手动 /finish 仍然可用', async (context) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-blacklist-flow-'))
+  const repo = path.join(base, 'repo')
+  const profile = path.join(base, 'profile')
+  const previousProfileDir = process.env.DSH_PROFILE_DIR
+  fs.mkdirSync(repo, { recursive: true })
+  fs.mkdirSync(profile, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n')
+  execFileSync('git', ['add', 'base.txt'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'init'], { cwd: repo })
+  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'dirty\n')
+  process.env.DSH_PROFILE_DIR = profile
+
+  const blacklistFile = path.join(profile, 'finish-line.blacklist.json')
+  const host = fakeHost(repo)
+  const logFile = path.join(profile, 'finish-line.log')
+  try {
+    apply(host.ctx, {
+      idleMs: 30000,
+      logFile,
+      decisionsFile: path.join(profile, 'decisions.jsonl'),
+      blacklistFile,
+    })
+
+    const route = host.routes.get(BLACKLIST_PATH)
+    assert.ok(route, '黑名单接口应已注册')
+    const getEmpty = await route.fetch({ method: 'GET' })
+    assert.deepEqual((await getEmpty.json()).paths, [])
+    const blocked = await route.fetch({
+      method: 'POST',
+      json: async () => ({ path: repo, blocked: true }),
+    })
+    const blockedBody = await blocked.json()
+    assert.equal(blockedBody.ok, true)
+    assert.equal(blockedBody.paths.length, 1)
+    assert.deepEqual(JSON.parse(fs.readFileSync(blacklistFile, 'utf8')).paths, blockedBody.paths)
+    const getBlocked = await route.fetch({ method: 'GET' })
+    assert.deepEqual((await getBlocked.json()).paths, blockedBody.paths)
+
+    const rootAgent = host.agents.get('root-1')
+    rootAgent.status = 'idle'
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    host.emit(host.root.session, { type: 'tool/call', data: {} })
+    host.emit(host.root.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    context.mock.timers.tick(30000)
+    context.mock.timers.reset()
+
+    await waitFor(() => fs.readFileSync(logFile, 'utf8').includes('黑名单'))
+    assert.match(fs.readFileSync(logFile, 'utf8'), /不启动收尾：工作区「.+」在收尾黑名单中/)
+    assert.equal(host.requests.length, 0, '黑名单工作区不应自动开收尾会话')
+    assert.equal(host.prompts.length, 0)
+
+    const command = host.commands.get(FINISH_COMMAND)
+    const result = await command.handler({ agent: host.root.agent, rawInput: '' })
+    assert.equal(result.kind, 'success', result.text)
+    assert.equal(host.requests.length, 1, '手动 /finish 不受黑名单限制')
+    assert.equal(host.prompts.length, 1)
+  } finally {
+    context.mock.timers.reset()
+    for (const cleanup of host.effects) cleanup()
+    if (previousProfileDir === undefined) delete process.env.DSH_PROFILE_DIR
+    else process.env.DSH_PROFILE_DIR = previousProfileDir
+    fs.rmSync(base, { recursive: true, force: true })
   }
 })

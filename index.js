@@ -34,9 +34,13 @@
  *   - 任务会话本身绝不干预：那里 AI 提问就挂着等人（阻塞式提问时 turn 不会
  *     结束，链也不会启动）。
  *   - plan-review（计划审批）不代答，宁可挂住；代答失败一律 next() 交回真人。
+ *   - 工作区黑名单只拦自动触发：配置页实时列出 DSH 全部工作区，开关打开
+ *     的工作区不自动起链；手动 `/finish` 与 HTTP 触发照常。
  *
  * 本文件只做插件装配与流程编排；公共函数按职责拆在 utils/ 下：
  *   utils/config.js    配置默认值与校验
+ *   utils/blacklist.js 工作区黑名单（规范路径匹配、原子落盘、热读取）
+ *   utils/file.js      原子写文本 / JSON、读取 JSON 文件
  *   utils/stage.js     步骤标题与首条提示词
  *   utils/questions.js 提问裁剪、答案校验/解析、代答展示、信号检测
  *   utils/session.js   agent / 项目 / 链的纯判定
@@ -46,7 +50,8 @@
  *   utils/git.js       git 探测与改动统计
  *   utils/state.js     日志、决策台账、链状态落盘
  *   utils/persona.js   蒸馏人格组件（读人格、调宿主默认模型拍板/代答）
- *   utils/http.js      JSON 响应
+ *   utils/http.js      JSON 响应、请求体读取、路由注册
+ *   utils/routes.js    HTTP 接口（手动触发、工作区黑名单配置）
  *   utils/errors.js    错误文本
  *
  * 只用 ctx 注入的宿主服务与 Node 内置模块，link 安装最稳。
@@ -56,11 +61,11 @@
 
 import { randomUUID } from 'node:crypto'
 
+import { createBlacklistStore } from './utils/blacklist.js'
 import { DEFAULTS, resolveConfig } from './utils/config.js'
 import { describeError } from './utils/errors.js'
 import { countStatusEntries, createGit } from './utils/git.js'
 import { createHostClient } from './utils/host.js'
-import { jsonResponse } from './utils/http.js'
 import { buildUserMessage, createPersonaClient } from './utils/persona.js'
 import {
   answerSummary,
@@ -68,6 +73,7 @@ import {
   needsDecision,
   questionsForModel,
 } from './utils/questions.js'
+import { BLACKLIST_PATH, TRIGGER_PATH, registerRoutes } from './utils/routes.js'
 import {
   allIdle,
   busyAgentsInProject,
@@ -97,8 +103,8 @@ const SOURCE_KIND = `plugin:${name}`
 /** 手动触发收尾的斜杠命令名（宿主要求匹配 /^[a-z][a-z0-9_-]*$/）。 */
 export const FINISH_COMMAND = 'finish'
 
-/** 手动触发收尾的 HTTP 路由，给会话按钮或外部脚本用。 */
-export const TRIGGER_PATH = '/api/finish-line.trigger'
+/** 兼容导出：路由常量定义在 utils/routes.js。 */
+export { BLACKLIST_PATH, TRIGGER_PATH }
 
 /* ------------------------------------------------------------------ *
  * 兼容导出：公共函数已迁入 utils/，这里保留原有导出面
@@ -162,6 +168,7 @@ export function apply(ctx, config = {}) {
   const persist = stateStore.persist
   const persona = createPersonaClient({ ctx, cfg, log, sourceKind: SOURCE_KIND })
   const gitClient = createGit({ timeoutMs: cfg.gitTimeoutMs })
+  const blacklist = createBlacklistStore({ file: cfg.blacklistFile, log })
 
   /** 链状态落盘并记一行日志（done / failed 的收口统一走这里）。 */
   function settleChain(chain, status, message) {
@@ -391,13 +398,22 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * 尝试启动收尾链。自动触发（静默期到期）与手动触发（`/finish` 命令、
-   * HTTP 路由）共用同一套门禁和同一条链；手动只是跳过静默期等待。
+   * 尝试启动自动收尾链（只由静默期到期触发；手动 `/finish` 与 HTTP 走 manualStart）。
+   * 黑名单命中、门禁不全满足或项目内有活时一律不启动。
    * 「本项目已有链在跑 / 还有会话在跑」一律拒绝，保证全项目只有一条收尾。
    * @param {object} session 发起会话
    * @returns {Promise<{ok: boolean, text: string, busy?: boolean}>}
    */
   async function tryStartChain(session) {
+    // 工作区黑名单只拦自动触发；手动 /finish 与 HTTP 触发走 manualStart，
+    // 不受这里影响。每次判定都重新读盘，开关打开后立即生效。
+    const workspace = host.workspaceOf(session)
+    const cwd = sessionCwd(session)
+    if (blacklist.blocked([workspace?.path, cwd])) {
+      const label = workspace?.title || workspace?.path || cwd
+      return { ok: false, text: `工作区「${label}」在收尾黑名单中，不启动自动收尾。` }
+    }
+
     // 该会话上一条已结束（done / failed）的旧链：同一轮工作只收尾一次。
     // 只有链结束之后又出现了新的用户消息或工具调用，才允许再起一条。
     const previous = chains.get(session.id)
@@ -448,7 +464,6 @@ export function apply(ctx, config = {}) {
     }
     startingProjects.add(key)
     try {
-      const cwd = sessionCwd(session)
       if (cwd === '') return { ok: false, text: '当前会话还没有确定的工作目录，暂不启动收尾。' }
       const git = await gitClient.info(cwd)
       if (!git.repo) return { ok: false, text: `会话不在 Git 仓库（${cwd}），没有可收尾的东西。` }
@@ -880,34 +895,14 @@ export function apply(ctx, config = {}) {
     )
   })
 
-  // 手动入口二：HTTP 路由，给将来的会话头部按钮或外部脚本用。
+  // 手动入口二：HTTP 路由，由 utils/routes.js 组件统一注册。
   ctx.inject(['connection'], (child) => {
-    child.effect(
-      () => child.connection.fetch.register({
-        path: TRIGGER_PATH,
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: async (request) => {
-          let body
-          try {
-            body = await request.json()
-          } catch {
-            return jsonResponse({ ok: false, error: 'bad request' }, 400)
-          }
-          const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
-          const session = sessionId === '' ? undefined : host.session(sessionId)
-          if (session === undefined) return jsonResponse({ ok: false, error: 'unknown session' }, 404)
-          const result = await manualStart(session)
-          log(`HTTP 手动触发 session=${sessionId}：${result.ok ? '已启动' : '未启动'} —— ${result.text}`)
-          return jsonResponse({ ok: result.ok, text: result.text })
-        }
-      }),
-      'finish-line: trigger route'
-    )
+    registerRoutes({ child, host, blacklist, manualStart, log })
   })
 
   ctx.effect(() => {
     loadState()
+    blacklist.load()
     // 重启后恢复出来的 running 链一定是断的：进程内 spawn 的子代理已随进程
     // 消失，activation 的 Promise 也丢了，永远不会再推进。直接标 failed，
     // 否则它会一直冒充「正在运行」，挡住手动触发。
@@ -920,7 +915,7 @@ export function apply(ctx, config = {}) {
       log(`重启后恢复的收尾链 ${chain.rootId} 已中断，标记为 failed`)
     }
     if (restoredDead > 0) persist()
-    log(`已启用（executor=${cfg.executor}，静默 ${Math.round(cfg.idleMs / 60000)} 分钟无动静才收尾，persona=${cfg.persona.file}，dryRun=${cfg.dryRun}）`)
+    log(`已启用（executor=${cfg.executor}，静默 ${Math.round(cfg.idleMs / 60000)} 分钟无动静才收尾，persona=${cfg.persona.file}，dryRun=${cfg.dryRun}，黑名单 ${blacklist.list().length} 个工作区）`)
     return () => {
       for (const entry of projectTimers.values()) clearTimeout(entry.timer)
       projectTimers.clear()

@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url'
 /** 插件根目录（utils/ 的上一级；人格产物随仓库分发，装上就在）。 */
 const PLUGIN_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
+/** 本机 DSH 数据目录：日志、决策台账、黑名单默认都落在这里。 */
+const DSH_HOME = path.join(os.homedir(), '.dsh')
+
 export function clampNumber(value, min, max, fallback) {
   const parsed = Number(value)
   if (!Number.isFinite(parsed)) return fallback
@@ -82,12 +85,17 @@ export const DEFAULTS = {
     timeoutMs: 90000,
     retries: 1,
   },
-  logFile: path.join(os.homedir(), '.dsh', 'logs', 'finish-line.log'),
+  logFile: path.join(DSH_HOME, 'logs', 'finish-line.log'),
   /**
    * 决策台账：人格代答/拍板的完整记录（问题、全部选项、答案），JSONL 一行
    * 一条，供事后复盘。不写进仓库，属于本机运行时数据。
    */
-  decisionsFile: path.join(os.homedir(), '.dsh', 'finish-line.decisions.jsonl'),
+  decisionsFile: path.join(DSH_HOME, 'finish-line.decisions.jsonl'),
+  /**
+   * 自动收尾的工作区黑名单。由插件配置页逐项开关写入；只影响自动触发，
+   * 手动 `/finish` 不受影响。
+   */
+  blacklistFile: path.join(DSH_HOME, 'finish-line.blacklist.json'),
 }
 
 /** 校验并合并默认配置（导出便于单测）。 */
@@ -128,5 +136,6 @@ export function resolveConfig(config = {}) {
     },
     logFile: nonEmptyString(merged.logFile, DEFAULTS.logFile),
     decisionsFile: nonEmptyString(merged.decisionsFile, DEFAULTS.decisionsFile),
+    blacklistFile: nonEmptyString(merged.blacklistFile, DEFAULTS.blacklistFile),
   }
 }

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { describeError } from './errors.js'
+import { readJsonFile, writeJsonAtomic } from './file.js'
 
 export const STATE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export const STATE_MAX_CHAINS = 300
@@ -77,14 +78,12 @@ export function createStateStore({
   maxChains = STATE_MAX_CHAINS,
 }) {
   function load() {
-    let parsed
-    try {
-      parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-    } catch (error) {
-      if (error && typeof error === 'object' && error.code === 'ENOENT') return
-      log(`读取状态失败（忽略并重建）：${describeError(error)}`)
+    const result = readJsonFile(file)
+    if (!result.ok) {
+      if (!result.missing) log(`读取状态失败（忽略并重建）：${describeError(result.error)}`)
       return
     }
+    const parsed = result.value
     const rows = parsed && typeof parsed === 'object' ? parsed.chains : undefined
     if (rows === null || typeof rows !== 'object') return
     const now = Date.now()
@@ -103,10 +102,7 @@ export function createStateStore({
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .slice(0, maxChains)
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      const temp = `${file}.${process.pid}.tmp`
-      fs.writeFileSync(temp, `${JSON.stringify({ version: 1, chains: Object.fromEntries(rows.map((chain) => [chain.rootId, chain])) }, null, 2)}\n`, 'utf8')
-      fs.renameSync(temp, file)
+      writeJsonAtomic(file, { version: 1, chains: Object.fromEntries(rows.map((chain) => [chain.rootId, chain])) })
     } catch (error) {
       log(`写状态失败：${describeError(error)}`)
     }

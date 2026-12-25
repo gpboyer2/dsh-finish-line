@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import * as plugin from '../index.js'
 import { resolveConfig as resolveConfigInUtils } from '../utils/config.js'
+import { readJsonFile, writeFileAtomic, writeJsonAtomic } from '../utils/file.js'
 import { countStatusEntries } from '../utils/git.js'
 import { createHostClient, findWorkspace, readProjection } from '../utils/host.js'
+import { readJsonBody, registerJsonRoute } from '../utils/http.js'
 import { formatDecisionMessage, answerDisplay, answerSummary, questionsForModel } from '../utils/questions.js'
 import { allIdle, isAgentIdle, isInboxEmpty, sameRepo as sameRepoInUtils, sessionCwd } from '../utils/session.js'
 import { normalizeChain } from '../utils/state.js'
@@ -158,4 +161,61 @@ test('answerSummary：按问题标题列出选择，缺标题退回问题 id', (
     ),
     '倍数 → 5 倍；q2 → 共享'
   )
+})
+
+test('file 组件：原子写 JSON、读回、缺失与坏文件可区分', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-line-file-'))
+  try {
+    const file = path.join(base, 'nested', 'state.json')
+    writeJsonAtomic(file, { version: 1, paths: ['/a'] })
+    assert.deepEqual(readJsonFile(file), { ok: true, value: { version: 1, paths: ['/a'] } })
+    assert.equal(fs.existsSync(`${file}.${process.pid}.tmp`), false)
+    assert.match(fs.readFileSync(file, 'utf8'), /\n$/)
+
+    fs.writeFileSync(file, 'not json', 'utf8')
+    const broken = readJsonFile(file)
+    assert.equal(broken.ok, false)
+    assert.equal(broken.missing, false)
+    assert.ok(broken.error instanceof Error)
+
+    const missing = readJsonFile(path.join(base, 'missing.json'))
+    assert.equal(missing.ok, false)
+    assert.equal(missing.missing, true)
+
+    writeFileAtomic(file, 'plain text')
+    assert.equal(fs.readFileSync(file, 'utf8'), 'plain text')
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('http 组件：请求体是合法 JSON 才返回，坏 JSON 返回 undefined', async () => {
+  assert.deepEqual(await readJsonBody({ json: async () => ({ path: '/a' }) }), { path: '/a' })
+  assert.equal(await readJsonBody({ json: async () => null }), null)
+  assert.equal(await readJsonBody({ json: async () => { throw new Error('bad json') } }), undefined)
+})
+
+test('http 组件：registerJsonRoute 统一 requestBody 并挂到生命周期', () => {
+  const routes = []
+  const labels = []
+  const child = {
+    effect(fn, label) {
+      labels.push(label)
+      fn()
+    },
+    connection: {
+      fetch: {
+        register(route) {
+          routes.push(route)
+        },
+      },
+    },
+  }
+  registerJsonRoute(child, { path: '/x', methods: ['GET'], label: 'test route', fetch: () => 'ok' })
+  assert.deepEqual(labels, ['test route'])
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].path, '/x')
+  assert.deepEqual(routes[0].methods, ['GET'])
+  assert.equal(routes[0].requestBody, 'buffered')
+  assert.equal(routes[0].fetch(), 'ok')
 })
