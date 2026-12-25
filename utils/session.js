@@ -93,6 +93,22 @@ export function chainAliveByAgents(agents, updatedAt, now = Date.now(), graceMs 
   return now - updatedAt < graceMs
 }
 
+/**
+ * 重启后，一条 running 链是否还能由本进程接管。
+ *
+ * 只有「会话执行器 + 已在最后一步 + 阶段会话和 agent 都还在」这一种情况可以
+ * 继续等它结束：它的 agent 归宿主管理，turn 结束后事件会把链收口。其余 running
+ * 链（子代理、或阶段会话已没了）在进程内没有可等的结果，必须当场标 failed。
+ * @param {{stageIndex?: number}} chain 落盘恢复出来的链
+ * @param {{executor: string, stageCount: number, hasStageSession: boolean, hasStageAgent: boolean}} state
+ */
+export function canResumeRunningChain(chain, { executor, stageCount, hasStageSession, hasStageAgent }) {
+  if (executor !== 'session') return false
+  if (!Number.isFinite(chain?.stageIndex)) return false
+  if (!Number.isFinite(stageCount) || chain.stageIndex < stageCount - 1) return false
+  return hasStageSession === true && hasStageAgent === true
+}
+
 /** 两个路径是否同一项目（相同或互为父子目录）。 */
 export function sameRepo(a, b) {
   if (a === b) return true

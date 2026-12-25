@@ -7,12 +7,19 @@ import { fileURLToPath } from 'node:url'
 
 import * as plugin from '../index.js'
 import { resolveConfig as resolveConfigInUtils } from '../utils/config.js'
-import { readJsonFile, writeFileAtomic, writeJsonAtomic } from '../utils/file.js'
+import { canonicalPath, createHotJsonStore, readJsonFile, writeFileAtomic, writeJsonAtomic } from '../utils/file.js'
 import { countStatusEntries } from '../utils/git.js'
 import { createHostClient, findWorkspace, readProjection } from '../utils/host.js'
 import { readJsonBody, registerJsonRoute } from '../utils/http.js'
 import { formatDecisionMessage, answerDisplay, answerSummary, questionsForModel } from '../utils/questions.js'
-import { allIdle, isAgentIdle, isInboxEmpty, sameRepo as sameRepoInUtils, sessionCwd } from '../utils/session.js'
+import {
+  allIdle,
+  canResumeRunningChain,
+  isAgentIdle,
+  isInboxEmpty,
+  sameRepo as sameRepoInUtils,
+  sessionCwd,
+} from '../utils/session.js'
 import { normalizeChain } from '../utils/state.js'
 import { contentBlocksText, resultText } from '../utils/text.js'
 
@@ -42,6 +49,12 @@ test('utils 公共工具：改动计数、会话空闲判定、文本提取', ()
   assert.equal(isAgentIdle({ status: 'running', inbox: { nextTurn: [], nextStep: [] } }), false)
   assert.equal(isAgentIdle({ status: 'idle', inbox: { nextTurn: [], nextStep: [] } }), true)
   assert.equal(allIdle([{ status: 'idle', inbox: { nextTurn: [], nextStep: [] } }]), true)
+
+  const resume = { executor: 'session', stageCount: 2, hasStageSession: true, hasStageAgent: true }
+  assert.equal(canResumeRunningChain({ stageIndex: 1 }, resume), true, '会话执行器最后一步会话还在，可接管')
+  assert.equal(canResumeRunningChain({ stageIndex: 0 }, resume), false, '还在中间步骤，重启后接管不了')
+  assert.equal(canResumeRunningChain({ stageIndex: 1 }, { ...resume, executor: 'subagent' }), false, '子代理链无法跨进程接管')
+  assert.equal(canResumeRunningChain({ stageIndex: 1 }, { ...resume, hasStageAgent: false }), false, '阶段 agent 已不在，不能假等')
 
   assert.equal(sessionCwd({ header: { cwd: '/p/a' } }), '/p/a')
   assert.equal(sessionCwd({ header: {} }), '')
@@ -184,6 +197,29 @@ test('file 组件：原子写 JSON、读回、缺失与坏文件可区分', () =
 
     writeFileAtomic(file, 'plain text')
     assert.equal(fs.readFileSync(file, 'utf8'), 'plain text')
+
+    assert.equal(canonicalPath(''), '')
+    assert.equal(canonicalPath(undefined), '')
+    assert.equal(canonicalPath(path.join(os.tmpdir(), '.')), canonicalPath(os.tmpdir()))
+    const missingPath = path.join(base, 'not-created', 'nested')
+    assert.equal(canonicalPath(missingPath), path.resolve(missingPath), '路径不存在时退回 resolve')
+
+    const hotFile = path.join(base, 'hot.json')
+    const hot = createHotJsonStore({
+      file: hotFile,
+      fallback: { count: 0 },
+      normalize: (document) => ({ count: Number(document?.wrapped ?? document?.count) || 0 }),
+      serialize: (value) => ({ wrapped: value.count }),
+    })
+    hot.load()
+    assert.deepEqual(hot.get(), { count: 0 }, '文件不存在用 fallback')
+    hot.save({ count: 2 })
+    assert.deepEqual(JSON.parse(fs.readFileSync(hotFile, 'utf8')), { wrapped: 2 })
+    assert.deepEqual(hot.get(), { count: 2 })
+    fs.writeFileSync(hotFile, JSON.stringify({ count: 5 }), 'utf8')
+    assert.deepEqual(hot.get(), { count: 5 }, '外部改写后按 mtime/size 热刷新')
+    fs.writeFileSync(hotFile, 'not json', 'utf8')
+    assert.deepEqual(hot.get(), { count: 5 }, '坏文件保留上一次有效值')
   } finally {
     fs.rmSync(base, { recursive: true, force: true })
   }
