@@ -1,16 +1,17 @@
 {
   "name": "dsh-finish-line",
   "version": "0.1.0",
-  "description": "任务会话结束后自动串行跑收尾两步：组件化整理 → 批判式提交。",
+  "description": "任务会话结束后自动串行跑收尾两步：组件化整理 → 批判式提交；支持按工作区拉黑，跳过自动收尾。",
   "license": "SEE LICENSE IN LICENSE",
   "meta": {
     "title": "收尾流水线",
-    "description": "任务干完、排队输入清空后，自动串行执行「组件化整理」与「批判提交」；可跑子代理或新会话。"
+    "description": "任务干完、排队输入清空后，自动串行执行「组件化整理」与「批判提交」；可跑子代理或新会话，并在「设置 → 收尾黑名单」或插件配置页把指定工作区拉黑，跳过自动收尾。"
   },
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -41,10 +42,14 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "files": [
     "index.js",
+    "client.js",
     "utils/",
     "persona/",
     "cordis.patch.yml",

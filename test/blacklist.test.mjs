@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
   BLACKLIST_VERSION,
@@ -95,4 +96,22 @@ test('黑名单默认文件在 ~/.dsh，可被配置覆盖', () => {
   const cfg = resolveConfig({})
   assert.match(cfg.blacklistFile, /finish-line\.blacklist\.json$/)
   assert.equal(resolveConfig({ blacklistFile: '/tmp/blacklist.json' }).blacklistFile, '/tmp/blacklist.json')
+})
+
+test('配置页随包分发：client 入口、导出、files 与 dsh.client 均已声明', () => {
+  const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'))
+  assert.equal(pkg.exports['./client'], './client.js')
+  assert.ok(pkg.files.includes('client.js'))
+  assert.equal(pkg.dsh.client.platform, 'web')
+  const source = fs.readFileSync(path.join(rootDir, 'client.js'), 'utf8')
+  assert.match(source, /id:\s*'dsh-finish-line'/)
+  assert.match(source, /key:\s*ROW_KEY/)
+  assert.match(source, /ROW_KEY\s*=\s*'dsh-finish-line#finish-line'/)
+  assert.match(source, /SECTION_ID\s*=\s*'finish-line'/)
+  assert.match(source, /name:\s*'settings\.section'/)
+  assert.match(source, /workspaces\.list/)
+  assert.match(source, /\.subscribe\(/)
+  assert.match(source, /name:\s*'settings\.section'/)
+  assert.match(source, /navLabel/)
 })
