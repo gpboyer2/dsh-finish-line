@@ -1,4 +1,4 @@
-# dsh-finish-line
+# 工作区会话自动收尾
 
 > 一句话：本工作区的所有会话都完成（结束）后，自动、串行执行两段收尾命令——先组件化整理，再批判式提交推送。
 
@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-41-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-42-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)
 
 一个 DeepSeek Harness（DSH）插件。本工作区的所有会话都完成（结束）后，自动、串行地调用两段命令：
@@ -24,7 +24,7 @@
 - **同项目独占**：本项目内只要有**别的会话（含它的子代理）还在跑**，就放弃本次收尾——不排队、不重排计时，等于没来过。等别人跑完、或你下次有活动再重新起算；这样才能保证同项目永远只有一条收尾链在动，不会两个子代理抢同一个仓库。项目归属只按 workspaceId、或会话自己的 `header.cwd` 精确判断；**不拿默认目录兜底**，所以别的项目在跑绝不会拦到你（刚新建、还没确定目录的会话也不会被误算进某个项目）。
 - **静默期**：本项目最后一次动静之后，还要整整 `idleMs`（默认 **20 分钟**）一次动静都没有。继续说话、开新会话、别的会话干活、工具调用——任何一样都算动静，**计时归零**。这是为了避免你干完一段、过几分钟又灵光一闪回来接着干时，和已经在跑的收尾子代理撞车。
 - **活必须真干完**：该会话最近一次 `turn/end` 的结束原因是 `completed`。被额度卡断（`error`）、用户主动中断（`aborted`）一律不触发——没干完就不进收尾。
-- **工作区不在自动收尾黑名单里**：黑名单在「设置 → 收尾黑名单」或插件「配置」页逐项开关，实时生效；只拦自动触发。
+- **工作区已激活自动收尾**：默认全部激活；在「设置 → 工作区会话自动收尾」或插件「配置」页逐个开关，关闭的工作区自动跳过。只拦自动触发。
 - 会话所在目录是 Git 仓库，且有改动。
 - 本会话至少发生过一次工具调用。纯问答不触发。
 
@@ -83,7 +83,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | 自动触发 | 触发条件全部满足才动手，不做模糊判断。 |
 | 静默期 | 本项目 20 分钟没有任何动静才启动收尾；任何活动都重置计时，避免和回来接着干的你撞车。 |
 | 手动提前收尾 | 在任意会话输入 `/finish`，跳过静默期立即启动本项目收尾；同一项目共享一条链，重复触发会被拒。 |
-| 工作区黑名单 | 在插件「配置」页实时列出 DSH 全部工作区，开关打开的工作区不参与自动收尾；新增 / 改名 / 删除即时反映，保存即生效。 |
+| 工作区激活 | 默认所有工作区都激活自动收尾；在「设置 → 工作区会话自动收尾」或插件「配置」页逐个开关。列表实时列出 DSH 全部工作区，新增 / 改名 / 删除即时反映，保存即生效。 |
 | 两步串行 | 前一步的新会话结束后才开下一个；顺序在 `stages` 里改。 |
 | 收尾会话置顶 | 每开一个收尾会话就立即置顶，排在所在工作区会话列表最前面；链跑完仍保持置顶。 |
 | 全新会话 | 不继承聊天记录、不预置上下文，只发步骤原话，一个字不多。 |
@@ -112,14 +112,16 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 - 触发的就是同一条链：组件化整理 → 批判提交，`git diff` 是工作区级的，把这个项目所有会话的改动一起收拾。
   - 也可以走 HTTP：`POST /api/finish-line.trigger`，body `{"sessionId":"session-..."}`，返回 `{"ok":true|false,"text":"..."}`。给将来的会话按钮或外部脚本用。
 
-## 工作区黑名单
+## 自动收尾激活
 
-在**设置**里打开「收尾黑名单」，或在「插件」页打开「收尾流水线」的**配置**，页面会实时列出 DSH 当前的全部工作区：
+在**设置**里打开「工作区会话自动收尾」，或在「插件」页打开「工作区会话自动收尾」的**配置**，页面会实时列出 DSH 当前的全部工作区：
 
-- 打开某个工作区的开关 = 拉黑：该工作区的会话结束后**不会自动启动收尾**；关掉 = 恢复正常自动收尾。
+- **默认所有工作区都激活**：每个工作区默认参与自动收尾，页面上的开关全部打开。
+- 关掉某个工作区的开关 = 停用：该工作区的会话结束后**不会自动启动收尾**；再打开 = 恢复自动收尾。
 - 列表直接订阅 DSH 的工作区实时流，新增、改名、删除都会立刻反映，不用刷新页面。
-- 开关保存即生效，不用重启 DSH；黑名单落在 `~/.dsh/finish-line.blacklist.json`（可用 `blacklistFile` 改位置）。
-- 匹配用工作区规范路径：工作区改名不影响黑名单；工作区被删掉后记录仍保留，显示在页面底部「已不在 DSH 工作区列表中的记录」，关掉开关即可移除。
+- 开关保存即生效，不用重启 DSH；未激活记录落在 `~/.dsh/finish-line.activation.json`（可用 `activationFile` 改位置）。
+- 每次切换成功后，页面顶部会弹出一条提示（如「已停用『某某工作区』的自动收尾，已生效」）；保存失败会提示未生效。
+- 匹配用工作区规范路径：工作区改名不影响激活状态；工作区被删掉后未激活记录仍保留，显示在页面底部「已不在 DSH 工作区列表中的停用记录」，打开开关即可恢复。
 - **只拦自动触发**。手动在会话里输入 `/finish`（或调用 HTTP 触发接口）仍按你的明确指令启动收尾。
 
 ## 配置
@@ -155,7 +157,7 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 | `persona.timeoutMs` / `retries` | `90000` / `1` | 人格调用的超时与重试。 |
 | `logFile` | `~/.dsh/logs/finish-line.log` | 日志位置。 |
 | `decisionsFile` | `~/.dsh/finish-line.decisions.jsonl` | 决策台账：人格代答/拍板的完整记录，一行一次决策。 |
-| `blacklistFile` | `~/.dsh/finish-line.blacklist.json` | 自动收尾的工作区黑名单；由插件「配置」页写入，只影响自动触发。 |
+| `activationFile` | `~/.dsh/finish-line.activation.json` | 自动收尾的工作区激活状态；默认全部激活，只保存未激活的工作区，由设置页 / 插件配置页写入。 |
 
 **人格的四条铁律（2026-11-25 用户定死，不可配置）：**
 
@@ -199,13 +201,13 @@ dsh plugin --profile <你的profile> add link:$HOME/.dsh/plugins/dsh-finish-line
 
 ```
 index.js                  插件装配与流程编排：触发判定、链状态机、新会话 / 子代理执行器、事件接线
-client.js                 「设置 → 收尾黑名单」与插件「配置」共用页：实时列 DSH 工作区、逐项开关黑名单
+client.js                 「设置 → 工作区会话自动收尾」与插件「配置」共用页：实时列 DSH 工作区、逐个开关自动收尾
 utils/config.js           默认配置与 resolveConfig 校验 / 钳制
-utils/blacklist.js        工作区黑名单：规范路径匹配、原子落盘、外部修改热读取
-utils/file.js             原子写文本 / JSON、读取 JSON 文件
+utils/activation.js       工作区激活状态：默认激活、未激活记录、规范路径匹配、热读取
+utils/file.js             路径规范化、原子写文本 / JSON、读取 JSON 文件、热读 JSON 仓库组件
 utils/stage.js            步骤标题与首条提示词
 utils/questions.js        提问裁剪、答案校验 / 解析、代答展示、信号检测
-utils/session.js          agent / 项目 / 链的纯判定（空闲、存活、同一项目）
+utils/session.js          agent / 项目 / 链的纯判定（空闲、存活、同一项目、重启后能否接管）
 utils/host.js             宿主服务访问（会话、agent、工作区、投影、置顶）
 utils/subagent.js         子代理启动入参（宿主契约）
 utils/text.js             会话事件与子代理结果的文本提取
@@ -213,7 +215,7 @@ utils/git.js              git 探测与改动计数
 utils/state.js            日志、决策台账、链状态原子落盘
 utils/persona.js          蒸馏人格组件（读人格、调宿主默认模型拍板 / 代答）
 utils/http.js             路由 JSON 响应、请求体读取、路由注册
-utils/routes.js           HTTP 接口（手动触发、工作区黑名单配置）
+utils/routes.js           HTTP 接口（手动触发、工作区激活开关）
 utils/errors.js           错误文本提取
 persona/persona.md        蒸馏人格产物（判据库），随仓库分发
 cordis.patch.yml          bundle patch：插入插件行并给默认配置
@@ -221,8 +223,8 @@ locale/zh.json            插件市场里的中文名与一句话描述
 locale/en.json            英文名与描述
 icon.svg                  插件图标
 test/logic.test.mjs       纯逻辑测试（23 条）
-test/blacklist.test.mjs   工作区黑名单测试（5 条）
-test/session-executor.test.mjs  默认 session 执行器、dry-run 与黑名单集成测试（3 条）
+test/activation.test.mjs  工作区激活测试（5 条）
+test/session-executor.test.mjs  默认 session 执行器、dry-run、激活与热重载恢复集成测试（4 条）
 test/utils.test.mjs       utils 模块边界与公共工具测试（10 条）
 ```
 
@@ -231,10 +233,10 @@ test/utils.test.mjs       utils 模块边界与公共工具测试（10 条）
 ## 测试
 
 ```sh
-npm test        # node --test，41 条
+npm test        # node --test，42 条
 ```
 
-覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错、黑名单持久化与外部修改热读取、原子写与 JSON 读取组件、HTTP 请求体解析与路由注册，以及 utils 模块边界（不反向依赖 index.js、index.js 兼容导出与 utils 同源）。
+覆盖配置默认值与非法值钳制、人格无开关（enabled/provider/model/decideOnStuck 均不存在）、人格产物路径在仓库内、人格介入靠信号检测、「定不了」信号识别、提问答案校验（单选 / 多选 / 自定义 / 无选项）、模型输出解析容错、激活状态持久化与外部修改热读取、原子写与热读 JSON 组件、路径规范化、重启后链接管判定、HTTP 请求体解析与路由注册，以及 utils 模块边界（不反向依赖 index.js、index.js 兼容导出与 utils 同源）。
 
 其中一条是**硬约束**：`buildStagePrompt` 的输出必须与步骤原话逐字相等，且源码里不得出现 `buildSubagentPrompt` / `subagentRules` / `NEED-DECISION` 字样，两处首条提示必须直接调用 `buildStagePrompt(stage)`。任何人想再给子代理加额外提示词，`npm test` 立刻报错——这是对「子代理只收原话」的回归防线。
 

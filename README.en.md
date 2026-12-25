@@ -1,4 +1,4 @@
-# dsh-finish-line
+# Workspace session auto-finish
 
 > After all sessions in this workspace have finished, runs two wrap-up commands in series: componentization cleanup, then critical commit and push.
 
@@ -8,7 +8,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Cordis](https://img.shields.io/badge/Cordis-plugin-FF6B6B?style=flat-square)
-![tests](https://img.shields.io/badge/tests-41-brightgreen?style=flat-square)
+![tests](https://img.shields.io/badge/tests-42-brightgreen?style=flat-square)
 ![license](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)
 
 A DeepSeek Harness (DSH) plugin. After all sessions in this workspace have finished, it automatically runs two commands in series:
@@ -24,7 +24,7 @@ All conditions must hold at once:
 - **Project exclusivity**: if any **other session in this project (including its subagents) is still running**, this round is abandoned — no queueing, no timer reschedule, as if it never happened. It re-arms when the others finish or you next have activity. This guarantees at most one wrap-up chain per project, so two subagents never fight over the same repo. Project identity is decided only by workspaceId, or by the session's own `header.cwd` (exact match) — **never by the default directory** — so activity in another project can never block you, and a brand-new session without a resolved directory is not misattributed to some project.
 - **Idle period**: after the project's last activity, a full `idleMs` (**20 minutes** by default) must pass with no activity at all. Sending another message, opening a new session, another session working, a tool call — any of these counts as activity and **resets the timer**. This prevents colliding with wrap-up subagents that are already running when you come back with a new idea a few minutes later.
 - **The work must actually be done**: the most recent `turn/end` reason must be `completed`. Quota-cut short (`error`), user interruption (`aborted`), or anything else never triggers — unfinished work does not enter the wrap-up.
-- **The workspace is not on the auto-finish blacklist**: toggle workspaces in **Settings → Auto-finish blacklist** or on the plugin configuration page; changes take effect immediately. Only automatic triggers are blocked.
+- **The workspace is active for auto-finish**: all workspaces are active by default; switch individual workspaces off in **Settings → Workspace session auto-finish** or on the plugin configuration page. Only automatic triggers are blocked.
 - The session directory is a Git repository with changes.
 - This session made at least one tool call. Pure Q&A does not trigger.
 
@@ -83,7 +83,7 @@ On a first install, run with `dryRun: true`: logs only, no code changes. Turn it
 | Auto trigger | Acts only when every trigger condition holds; no fuzzy matching. |
 | Idle period | Starts only after 20 minutes of no activity in this project; any activity resets the timer, so it never collides with you coming back to continue. |
 | Manual early run | Type `/finish` in any session to start this project's wrap-up immediately, skipping the idle wait; the project shares one chain, so repeat triggers are refused. |
-| Workspace blacklist | The plugin configuration page lists every DSH workspace live; workspaces switched on there are skipped by automatic finishing, with additions / renames / deletions reflected at once and saves effective immediately. |
+| Workspace activation | All workspaces are active for auto-finish by default; switch individual workspaces on or off in Settings → Workspace session auto-finish or on the plugin configuration page. The list covers every DSH workspace live, with additions / renames / deletions reflected at once and saves effective immediately. |
 | Two serial steps | The next step starts only after the previous step's session ends; order is changed in `stages`. |
 | Pinned wrap-up sessions | Each wrap-up session is pinned as soon as it opens, so it leads the session list in its Workspace; it stays pinned after the chain ends. |
 | Fresh sessions | No inherited chat history or injected context; only the step sentence, nothing more. |
@@ -112,14 +112,16 @@ It appears in the `/` menu as "立即启动本项目收尾：组件化整理 + �
 - It starts the same chain: componentization cleanup → critical commit, with a workspace-wide `git diff` covering every session's changes.
 - HTTP is available too: `POST /api/finish-line.trigger` with `{"sessionId":"session-..."}` returns `{"ok":true|false,"text":"..."}` — for a future header button or external scripts.
 
-## Workspace blacklist
+## Auto-finish activation
 
-Open **Auto-finish blacklist** in Settings, or the **Configure** page of **Finish Line** on the Plugins page. It lists every current DSH workspace live:
+Open **Workspace session auto-finish** in Settings, or the **Configure** page of **Workspace session auto-finish** on the Plugins page. It lists every current DSH workspace live:
 
-- Switching a workspace on blacklists it: after its sessions finish, the finish line **does not start automatically**. Switching it off restores automatic finishing.
+- **All workspaces are active by default**: every workspace takes part in auto-finish, and every switch starts on.
+- Switch a workspace off to deactivate it: after its sessions finish, the finish line **does not start automatically**. Switch it on to restore automatic finishing.
 - The list subscribes to DSH's live workspace stream, so additions, renames, and deletions appear immediately without refreshing the page.
-- A switch takes effect as soon as it is saved — no DSH restart. The blacklist lives at `~/.dsh/finish-line.blacklist.json` (change the location with `blacklistFile`).
-- Matching uses the workspace's canonical path: renaming a workspace keeps it blacklisted. A deleted workspace keeps its entry and appears at the bottom under "Entries no longer in the DSH workspace list"; switch it off to remove it.
+- A switch takes effect as soon as it is saved — no DSH restart. Inactive records live at `~/.dsh/finish-line.activation.json` (change the location with `activationFile`).
+- After each successful switch, a toast appears at the top (for example, "Auto-finish deactivated for <workspace> — applied"); a failed save says it was not applied.
+- Matching uses the workspace's canonical path: renaming a workspace keeps its activation state. A deleted workspace keeps its inactive record and appears at the bottom under "Inactive entries no longer in the DSH workspace list"; switch it on to restore.
 - **Only automatic triggers are blocked.** A manual `/finish` in a session (or the HTTP trigger endpoint) still starts the finish line because you asked for it explicitly.
 
 ## Configuration
@@ -155,7 +157,7 @@ Override the plugin line's `config:` in `~/.dsh/profiles/desktop/cordis.patch.ym
 | `persona.timeoutMs` / `retries` | `90000` / `1` | Timeout and retries for persona calls. |
 | `logFile` | `~/.dsh/logs/finish-line.log` | Log location. |
 | `decisionsFile` | `~/.dsh/finish-line.decisions.jsonl` | Decision ledger: one JSONL row per persona answer / decision. |
-| `blacklistFile` | `~/.dsh/finish-line.blacklist.json` | Workspace blacklist for automatic finishing; written by the plugin configuration page and affects automatic triggers only. |
+| `activationFile` | `~/.dsh/finish-line.activation.json` | Workspace activation state for auto-finish; all workspaces are active by default, and only inactive records are stored. Written by the settings / plugin configuration page. |
 
 **Four non-negotiable rules for the persona (fixed by the user, 2026-11-25):**
 
@@ -199,13 +201,13 @@ If it did not trigger, locate the cause from the last log line:
 
 ```
 index.js                Plugin assembly and orchestration: trigger checks, chain state machine, session / subagent executors, event wiring
-client.js               Shared Settings → Auto-finish blacklist and plugin configuration page: lists DSH workspaces live and toggles the blacklist per workspace
+client.js               Shared Settings → Workspace session auto-finish and plugin configuration page: lists DSH workspaces live and toggles auto-finish per workspace
 utils/config.js         Default config and resolveConfig validation / clamping
-utils/blacklist.js      Workspace blacklist: canonical-path matching, atomic persistence, hot reads of external edits
-utils/file.js           Atomic text / JSON writes and JSON file reads
+utils/activation.js     Workspace activation: active by default, inactive records, canonical-path matching, hot reads of external edits
+utils/file.js           Path canonicalization, atomic text / JSON writes, JSON file reads, hot-reloading JSON store
 utils/stage.js          Stage titles and first-prompt text
 utils/questions.js      Question trimming, answer validation / parsing, decision display, signal detection
-utils/session.js        Pure agent / project / chain predicates (idle, alive, same project)
+utils/session.js        Pure agent / project / chain predicates (idle, alive, same project, resumable after restart)
 utils/host.js           Host service access (sessions, agents, workspaces, projections, pinning)
 utils/subagent.js       Subagent activation spec (host contract)
 utils/text.js           Text extraction from session events and subagent results
@@ -213,7 +215,7 @@ utils/git.js            Git probing and change counting
 utils/state.js          Logger, decision ledger, atomic chain-state persistence
 utils/persona.js        Distilled persona component (read persona, call host default model to decide / answer)
 utils/http.js           Route JSON responses, request-body reading, route registration
-utils/routes.js         HTTP routes (manual trigger, workspace blacklist)
+utils/routes.js         HTTP routes (manual trigger, workspace activation switches)
 utils/errors.js         Error text extraction
 persona/persona.md      Distilled persona artifact (criteria library), shipped with the repository
 cordis.patch.yml        bundle patch: inserts the plugin line and supplies default config
@@ -221,8 +223,8 @@ locale/zh.json          Chinese name and one-line description for the plugin mar
 locale/en.json          English name and description
 icon.svg                Plugin icon
 test/logic.test.mjs     Pure-logic tests (23)
-test/blacklist.test.mjs Workspace blacklist tests (5)
-test/session-executor.test.mjs  Default session-executor, dry-run, and blacklist integration tests (3)
+test/activation.test.mjs  Workspace activation tests (5)
+test/session-executor.test.mjs  Default session-executor, dry-run, activation, and hot-reload recovery integration tests (4)
 test/utils.test.mjs     Utils module-boundary and shared-tool tests (10)
 ```
 
@@ -231,10 +233,10 @@ Uses only host services injected via `ctx` (`sessions` / `agents` / `sessionCont
 ## Tests
 
 ```sh
-npm test        # node --test, 41 tests
+npm test        # node --test, 42 tests
 ```
 
-Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output, blacklist persistence and hot reads of external edits, atomic writes and JSON reading, HTTP request-body parsing and route registration, and utils module boundaries (no reverse dependency on index.js; index.js compatibility exports come from the same source as utils).
+Coverage: config defaults and clamping, persona has no switches (`enabled` / `provider` / `model` / `decideOnStuck` are all absent), persona artifact path is inside the repo, persona intervention via signal detection, detection of "can't decide" signals, validation of question answers (single choice / multiple choice / custom / no options), tolerant parsing of model output, activation persistence and hot reads of external edits, atomic writes, a hot-reloading JSON store, path canonicalization, the post-restart chain-resume predicate, HTTP request-body parsing and route registration, and utils module boundaries (no reverse dependency on index.js; index.js compatibility exports come from the same source as utils).
 
 One of them is a **hard constraint**: `buildStagePrompt` output must equal the stage sentence verbatim, and the source must not contain `buildSubagentPrompt` / `subagentRules` / `NEED-DECISION`; both first-prompt sites must call `buildStagePrompt(stage)` directly. Anyone trying to add extra prompt text for subagents makes `npm test` fail — a regression guard for "subagents receive only the sentence".
 
